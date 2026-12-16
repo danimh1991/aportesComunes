@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type NavigationEntry =
+  | { view: "estimate"; year: number }
   | { view: "rules"; year: number }
   | { view: "rule-edit"; year: number; id: number }
   | { view: "year-new"; year: number }
@@ -16,6 +17,7 @@ type AppHistoryState = {
 };
 
 const validViews = new Set<NavigationEntry["view"]>([
+  "estimate",
   "rules",
   "rule-edit",
   "year-new",

@@ -1,3 +1,6 @@
+import { Calculator } from "lucide-react";
+import { EstimatePanel } from "./EstimatePanel";
+import { saving as taxSaving } from "./calculation";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpDown, BarChart3, CalendarDays, Check, ChevronDown, ChevronRight, CirclePlus, Download, FileSpreadsheet, KeyRound, Landmark, Pencil, PiggyBank, Plus, Settings2, Trash2, Upload, UserRound, X } from "lucide-react";
 import { NavigationEntry, useAppHistory } from "./useAppHistory";
@@ -10,51 +13,9 @@ declare global {
   }
 }
 
-type Person = {
-  id: number;
-  name: string;
-  total?: number;
-  income?: number;
-  share?: number;
-};
-type Destination = {
-  id: number;
-  name: string;
-  color: string;
-  sort_order: number;
-  total?: number;
-};
-type Rule = {
-  id: number;
-  year: number;
-  destination_id: number;
-  destination_name: string;
-  rate_bps: number;
-  date_from: string;
-  date_to: string;
-  person_id: number | null;
-  person_name: string | null;
-};
-type Entry = {
-  id: number;
-  year: number;
-  income_date: string;
-  concept: string;
-  person_id: number;
-  person_name: string;
-  amount: number;
-  allocations: Record<string, number>;
-  contribution: number;
-};
-type Bootstrap = {
-  year: number;
-  years: number[];
-  people: Person[];
-  destinations: Destination[];
-  rules: Rule[];
-  entries: Entry[];
-  summary: { total: number; destinations: Destination[]; people: Person[] };
-};
+import { GrossPanel, type Bootstrap } from "./GrossPanel";
+type Entry = Bootstrap["entries"][number];
+type Rule = Bootstrap["rules"][number];
 type IncomeForm = {
   date: string;
   concept: string;
@@ -337,13 +298,13 @@ export function App() {
       .filter((item) => item.rateBps > 0);
   }, [data, form.date, form.personId, numericAmount]);
   const previewTotal = allocations.reduce((sum, item) => sum + item.value, 0);
-  const activeDestinations = useMemo(() => data?.summary.destinations.filter((destination) => (destination.total ?? 0) > 0 || data.rules.some((rule) => rule.destination_id === destination.id)) ?? [], [data]);
+  const activeDestinations = useMemo(() => data?.summary.destinations.filter((destination) => (destination.total ?? 0) !== 0 || data.gross.some(g => g.destination_id === destination.id || g.saving_destination_id === destination.id) || data.rules.some((rule) => rule.destination_id === destination.id)) ?? [], [data]);
   const selectedMovement = data?.entries.find((entry) => entry.id === selectedMovementId) ?? null;
   const destinationDetail = useMemo(() => {
     if (!data || selectedDestinationId === null) return null;
     const destination = data.summary.destinations.find((item) => item.id === selectedDestinationId);
     if (!destination) return null;
-    const entries = data.entries.filter((entry) => (entry.allocations[String(destination.id)] ?? 0) > 0);
+    const entries = [...data.entries, ...data.adjustments].sort((a,b) => b.income_date.localeCompare(a.income_date)).filter((entry) => (entry.allocations[String(destination.id)] ?? 0) !== 0);
     const people = data.people
       .map((person) => {
         const total = entries.filter((entry) => entry.person_id === person.id).reduce((sum, entry) => sum + (entry.allocations[String(destination.id)] ?? 0), 0);
@@ -353,7 +314,7 @@ export function App() {
           share: (destination.total ?? 0) ? total / (destination.total ?? 0) : 0,
         };
       })
-      .filter((person) => (person.total ?? 0) > 0);
+      .filter((person) => (person.total ?? 0) !== 0);
     const months = Array.from({ length: 12 }, (_, index) => {
       const key = `${selectedYear}-${String(index + 1).padStart(2, "0")}`;
       return {
@@ -800,12 +761,19 @@ export function App() {
       <main>
         <section className="page-heading">
           <div>
-            <p className="eyebrow">Resumen anual</p>
-            <h1>Todo lo aportado, de un vistazo.</h1>
+            <p className="eyebrow">Reparto familiar</p>
+            <h1>Aportes de {selectedYear}</h1>
           </div>
-          <button className="secondary-button" onClick={() => openNavigation({ view: "year-new" })}>
-            <CalendarDays size={17} /> Añadir año
-          </button>
+          <div className="heading-actions">
+            <button className="secondary-button estimate-button" disabled={!data || data.year!==selectedYear}
+              aria-haspopup="dialog" aria-label="Cálculo aproximado" title="Cálculo aproximado"
+              onClick={() => openNavigation({view:"estimate"})}>
+              <Calculator size={18}/><span>Simular</span>
+            </button>
+            <button className="secondary-button" onClick={() => openNavigation({ view: "year-new" })}>
+              <CalendarDays size={17} /> Añadir año
+            </button>
+          </div>
         </section>
         {error && (
           <div className="error-banner" role="alert">
@@ -820,24 +788,11 @@ export function App() {
         ) : (
           data && (
             <>
-              <section className="summary-grid" aria-label="Resumen de aportes">
-                <article className="summary-card dark total-card">
-                  <p>Total aportado</p>
-                  <strong>{euro.format(data.summary.total)}</strong>
-                  <div className="summary-contributors">
-                    {data.summary.people.length ? (
-                      data.summary.people.map((person) => (
-                        <span key={person.id}>
-                          {percent.format(person.share ?? 0)} {person.name}
-                          <small>{euro.format(person.total ?? 0)}</small>
-                        </span>
-                      ))
-                    ) : (
-                      <span>Sin movimientos</span>
-                    )}
-                  </div>
-                </article>
-              </section>
+              <GrossPanel data={data} key={data.year} today={today()} request={api} reload={() => load(data.year)} />
+
+              <EstimatePanel key={"estimate-"+data.year} data={data} today={today()} request={api}
+                open={topNavigation?.view==="estimate" && topNavigation.year===data.year}
+                close={()=>closeNavigation("estimate")} />
 
               <section className="workspace-grid">
                 <article className="panel add-panel" ref={formRef}>
@@ -912,7 +867,7 @@ export function App() {
                   <div className="panel-title">
                     <div>
                       <p className="eyebrow">Destinos</p>
-                      <h2>Acumulado de {selectedYear}</h2>
+                      <h2>Transferencias de {selectedYear}</h2>
                     </div>
                     <button className="panel-icon-button" onClick={() => openNavigation({ view: "destination-new" })} aria-label="Crear destino">
                       <Plus size={19} />
@@ -985,7 +940,7 @@ export function App() {
                           {activeDestinations.map((destination) => (
                             <th className="movement-detail-column" key={destination.id}>{destination.name}</th>
                           ))}
-                          <th>Total</th>
+                          <th>A transferir</th>
                           <th>
                             <span className="sr-only">Acciones</span>
                           </th>
@@ -1009,7 +964,7 @@ export function App() {
                           >
                             <td className="movement-date-column">{day.format(new Date(`${entry.income_date}T12:00:00`))}</td>
                             <td className="movement-summary-column">
-                              <span className="movement-concept">{entry.concept}</span>
+                              <span className="movement-concept">{entry.concept}{entry.grossIds.length ? " · Bruto" : entry.discounts.length ? " · Ahorro personal" : ""}</span>
                               <span className="movement-mobile-meta">
                                 {day.format(new Date(`${entry.income_date}T12:00:00`))} · {entry.person_name}
                               </span>
@@ -1024,8 +979,8 @@ export function App() {
                             <td className="movement-total-column">
                               <strong className="movement-desktop-total">{euro.format(entry.contribution)}</strong>
                               <span className="movement-mobile-amount">
-                                <strong>{euro.format(entry.amount)}</strong>
-                                <small>ingresado</small>
+                                <strong>{euro.format(entry.contribution)}</strong>
+                                <small>a transferir</small>
                               </span>
                               <ChevronRight className="movement-mobile-chevron" size={17} aria-hidden="true" />
                             </td>
@@ -1078,20 +1033,45 @@ export function App() {
                 <dd><span className={`person ${selectedMovement.person_name.toLowerCase()}`}>{selectedMovement.person_name}</span></dd>
               </div>
               <div>
-                <dt>Importe ganado</dt>
+                <dt>Neto recibido</dt>
                 <dd>{euro.format(selectedMovement.amount)}</dd>
               </div>
             </dl>
+            {selectedMovement.grossIds.length > 0 && <div className="movement-allocation-details payroll-base">
+              <p className="eyebrow">Base de los porcentajes</p>
+              <div>Neto recibido <strong>{euro.format(selectedMovement.amount)}</strong></div>
+              {data?.gross.filter(g=>selectedMovement.grossIds.includes(g.id)).map(g=>
+                <div key={g.id}>
+                  <section>{g.concept} · coste neto
+                    <small>{euro.format(g.amount_cents/100)} brutos − {euro.format(taxSaving(g)/100)} de ahorro</small>
+                  </section>
+                  <strong>+ {euro.format((g.amount_cents-taxSaving(g))/100)}</strong>
+                </div>)}
+              <div className="movement-allocation-total">Neto estimado sin aportes en bruto
+                <strong>{euro.format(selectedMovement.reference)}</strong>
+              </div>
+            </div>}
             <div className="movement-allocation-details">
-              <p className="eyebrow">Reparto del aporte</p>
+              {data?.gross.filter(g=>selectedMovement.grossIds.includes(g.id)).map(g=>
+                <div key={g.id}><span>{g.concept} · {g.saving_destination_id===null ? "Ahorro personal total" : "Ahorro a "+data.destinations.find(d=>d.id===g.saving_destination_id)?.name}</span>
+                  <strong>{euro.format(taxSaving(g)/100)}</strong></div>)}
+              {selectedMovement.discounts.map(discount=>
+                <div key={discount.grossId}><span>Tu ahorro · {data?.gross.find(g=>g.id===discount.grossId)?.concept}</span>
+                  <strong>− {euro.format(discount.cents/100)}</strong></div>)}
+              <p className="eyebrow">Transferencias por destino</p>
               {activeDestinations.map((destination) => (
                 <div key={destination.id}>
-                  <span><i style={{ background: destination.color }} />{destination.name}</span>
+                  <section>
+                    <span><i style={{ background: destination.color }} />{destination.name}</span>
+                    <small>{(selectedMovement.rates[destination.id]/100).toLocaleString("es-ES")} % de {euro.format(selectedMovement.reference)} = {euro.format(selectedMovement.targets[destination.id]/100)}</small>
+                    {Math.abs(selectedMovement.allocations[destination.id] - selectedMovement.targets[destination.id]/100) >= 0.005 &&
+                      <small>Ajuste {euro.format(selectedMovement.allocations[destination.id] - selectedMovement.targets[destination.id]/100)}</small>}
+                  </section>
                   <strong>{euro.format(selectedMovement.allocations[String(destination.id)] ?? 0)}</strong>
                 </div>
               ))}
               <div className="movement-allocation-total">
-                <span>Total aportado</span>
+                <span>Total a transferir</span>
                 <strong>{euro.format(selectedMovement.contribution)}</strong>
               </div>
             </div>
@@ -1385,7 +1365,7 @@ export function App() {
               <div className="detail-heading">
                 <div>
                   <p className="eyebrow">Participación</p>
-                  <h3>Quién ha aportado</h3>
+                  <h3>{data?.gross.length ? "Transferencias por persona" : "Quién ha aportado"}</h3>
                 </div>
               </div>
               <div className="people-breakdown">

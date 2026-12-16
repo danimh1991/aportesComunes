@@ -4,10 +4,7 @@ interface Env {
   APP_PIN?: string;
 }
 
-type Person = { id: number; name: string };
-type Destination = { id: number; name: string; color: string; sort_order: number };
-type RuleRow = { id: number; year: number; destination_id: number; destination_name: string; rate_bps: number; date_from: string; date_to: string; person_id: number | null; person_name: string | null };
-type IncomeRow = { id: number; year: number; income_date: string; concept: string; person_id: number; person_name: string; amount_cents: number };
+import { calculate, type Person, type Destination, type RuleRow, type IncomeRow, type Gross } from "./calculation";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (message: string, status = 400) => json({ error: message }, status);
@@ -52,39 +49,8 @@ function validDate(value: unknown, label: string) {
   return text;
 }
 
-function calculate(incomes: IncomeRow[], rules: RuleRow[], destinations: Destination[], people: Person[]) {
-  const destinationTotals = Object.fromEntries(destinations.map((item) => [item.id, 0])) as Record<number, number>;
-  const personTotals = Object.fromEntries(people.map((item) => [item.id, 0])) as Record<number, number>;
-  const personIncomeTotals = Object.fromEntries(people.map((item) => [item.id, 0])) as Record<number, number>;
-  let grandTotal = 0;
-
-  const entries = incomes.map((income) => {
-    const allocations = Object.fromEntries(destinations.map((item) => [item.id, 0])) as Record<number, number>;
-    for (const rule of rules) {
-      if (rule.date_from <= income.income_date && rule.date_to >= income.income_date && (!rule.person_id || rule.person_id === income.person_id)) {
-        allocations[rule.destination_id] = (allocations[rule.destination_id] ?? 0) + (income.amount_cents * rule.rate_bps / 10000);
-      }
-    }
-    const contributionCents = Object.values(allocations).reduce((sum, value) => sum + value, 0);
-    for (const [destinationId, value] of Object.entries(allocations)) destinationTotals[Number(destinationId)] += value;
-    personTotals[income.person_id] += contributionCents;
-    personIncomeTotals[income.person_id] += income.amount_cents;
-    grandTotal += contributionCents;
-    return { ...income, amount: income.amount_cents / 100, allocations: Object.fromEntries(Object.entries(allocations).map(([key, value]) => [key, value / 100])), contribution: contributionCents / 100 };
-  });
-
-  return {
-    entries,
-    summary: {
-      total: grandTotal / 100,
-      destinations: destinations.map((item) => ({ ...item, total: destinationTotals[item.id] / 100 })),
-      people: people.map((item) => ({ ...item, total: personTotals[item.id] / 100, income: personIncomeTotals[item.id] / 100, share: grandTotal ? personTotals[item.id] / grandTotal : 0 })),
-    },
-  };
-}
-
 async function bootstrap(env: Env, year: number) {
-  const [yearsResult, peopleResult, destinationResult, ruleResult, incomeResult] = await env.DB.batch([
+  const [yearsResult, peopleResult, destinationResult, ruleResult, incomeResult, grossResult] = await env.DB.batch([
     env.DB.prepare("SELECT year FROM years ORDER BY year DESC"),
     env.DB.prepare("SELECT id, name FROM people ORDER BY id"),
     env.DB.prepare("SELECT id, name, color, sort_order FROM destinations ORDER BY sort_order, id"),
@@ -92,13 +58,14 @@ async function bootstrap(env: Env, year: number) {
       FROM rules r JOIN destinations d ON d.id = r.destination_id LEFT JOIN people p ON p.id = r.person_id WHERE r.year = ? ORDER BY r.date_from, d.sort_order`).bind(year),
     env.DB.prepare(`SELECT i.id, i.year, i.income_date, i.concept, i.person_id, p.name AS person_name, i.amount_cents
       FROM incomes i JOIN people p ON p.id = i.person_id WHERE i.year = ? ORDER BY i.income_date DESC, i.id DESC`).bind(year),
+    env.DB.prepare("SELECT * FROM gross_contributions WHERE year = ? ORDER BY payroll_date DESC, id DESC").bind(year),
   ]);
   const years = (yearsResult.results as { year: number }[]).map((item) => item.year);
   const people = peopleResult.results as Person[];
   const destinations = destinationResult.results as Destination[];
   const rules = ruleResult.results as RuleRow[];
   const incomes = incomeResult.results as IncomeRow[];
-  return { year, years, people, destinations, rules, ...calculate(incomes, rules, destinations, people) };
+  return { year, years, people, destinations, rules, ...calculate(incomes, rules, destinations, people, grossResult.results as Gross[]) };
 }
 
 async function handleApi(request: Request, env: Env, path: string) {
@@ -127,6 +94,47 @@ async function handleApi(request: Request, env: Env, path: string) {
     if (!/^#[0-9a-f]{6}$/i.test(color)) return fail("El color no es válido.");
     const result = await env.DB.prepare("INSERT INTO destinations (name, color, sort_order) VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM destinations))").bind(name, color).run();
     return json({ id: result.meta.last_row_id }, 201);
+  }
+
+  const grossMatch = path.match(/^\/api\/gross\/(\d+)$/);
+  if (grossMatch && request.method === "DELETE") {
+    const result = await env.DB.prepare("DELETE FROM gross_contributions WHERE id = ?").bind(Number(grossMatch[1])).run();
+    return result.meta.changes ? json({ ok: true }) : fail("El aporte ya no existe.", 404);
+  }
+  if ((path === "/api/gross" && request.method === "POST") || (grossMatch && request.method === "PUT")) {
+    const body = await parseBody(request) as Partial<Gross>;
+    const date = String(body.payroll_date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+        new Date(date).toISOString().slice(0,10) !== date || Number(date.slice(0,4)) !== body.year)
+      return fail("Revisa la fecha de la nómina y el año.");
+    const concept = String(body.concept ?? "").trim();
+    const {amount_cents: amount, saving_bps: rate, person_id: person, destination_id: destination} = body;
+    if (!concept || concept.length > 120 || typeof amount !== "number" || !Number.isSafeInteger(amount) ||
+        amount <= 0 || amount > 900000000000 || typeof rate !== "number" || !Number.isInteger(rate) ||
+        rate < 0 || rate > 10000 || !Number.isInteger(person) || !Number.isInteger(destination))
+      return fail("Revisa los datos del aporte y el porcentaje de ahorro.");
+    const valid = await env.DB.prepare("SELECT 1 FROM people, destinations, years WHERE people.id=? AND destinations.id=? AND years.year=?")
+      .bind(person, destination, body.year).first();
+    if (!valid) return fail("Revisa la persona, el destino y el año.");
+    const savingDestination = body.saving_destination_id === undefined ? destination : body.saving_destination_id;
+    if (savingDestination !== null && (!Number.isInteger(savingDestination) ||
+        !await env.DB.prepare("SELECT 1 FROM destinations WHERE id=?").bind(savingDestination).first()))
+      return fail("Elige un destino válido para el ahorro fiscal.");
+    const income = body.income_id ?? null;
+    if (income !== null && (!Number.isInteger(income) || !await env.DB.prepare(
+      "SELECT 1 FROM incomes WHERE id=? AND person_id=? AND substr(income_date,1,7)=?"
+    ).bind(income,person,date.slice(0,7)).first()))
+      return fail("La nómina debe ser de la misma persona y mes.");
+    const fields = [date, concept, person, destination, amount, rate, savingDestination, income, body.year];
+    if (grossMatch) {
+      const id = Number(grossMatch[1]);
+      const result = await env.DB.prepare(`UPDATE gross_contributions SET payroll_date=?, concept=?, person_id=?,
+        destination_id=?, amount_cents=?, saving_bps=?, saving_destination_id=?, income_id=? WHERE year=? AND id=?`).bind(...fields,id).run();
+      return result.meta.changes ? json({id}) : fail("No se encontró el aporte en este año.",404);
+    }
+    const result = await env.DB.prepare(`INSERT INTO gross_contributions
+      (payroll_date,concept,person_id,destination_id,amount_cents,saving_bps,saving_destination_id,income_id,year) VALUES (?,?,?,?,?,?,?,?,?)`).bind(...fields).run();
+    return json({id: result.meta.last_row_id},201);
   }
 
   if (path === "/api/incomes" && request.method === "POST") {

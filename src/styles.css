@@ -152,3 +152,56 @@ main { max-width: 1240px; margin: 0 auto; padding-top: 40px; padding-right: max(
   .movement-mobile-chevron { display: inline; margin-left: 5px; color: #9aabb7; vertical-align: middle; }
   .movement-main-details { grid-template-columns: 1fr; }
 }
+
+.gross-panel { margin-bottom:18px; scroll-margin-top:100px; }
+.gross-toggle,.gross-item,.gross-actions,.gross-preview div { display:flex; align-items:center; gap:10px; }
+.gross-toggle { width:100%; border:0; background:none; text-align:left; color:var(--navy); padding:0; justify-content:space-between; font:700 18px Manrope,sans-serif; }
+.gross-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
+.gross-panel small,.gross-panel p { font:400 14px/1.5 "DM Sans",sans-serif; color:#546c82; }
+.gross-panel small { display:block; margin-top:4px; font-size:13px; }
+.gross-panel h3 { margin:20px 0 0; font-size:16px; }
+.gross-panel fieldset { margin:0; border:0; padding:0; min-width:0; }
+.gross-panel label,.gross-panel input,.gross-panel select { min-width:0; }
+.gross-panel .gross-estimate { color:#09604f; padding:12px; background:#e6faf5; border-radius:12px; }
+.gross-panel [role=alert] { color:#993c24; }
+.gross-actions { flex-wrap:wrap; }
+.gross-actions .primary-button { width:auto; margin:0; padding:0 18px; min-height:44px; }
+.gross-panel button:disabled { opacity:.55; cursor:default; }
+.gross-item { padding-top:14px; margin-top:14px; border-top:1px solid var(--line); }
+.gross-item span { flex:1; min-width:0; overflow-wrap:anywhere; }
+@media(max-width:680px) { .gross-panel .form-grid { grid-template-columns:minmax(0,1fr); } }
+.gross-preview { margin:14px 0; padding:16px; background:#f4f8fa; border-radius:14px; font-size:14px; }
+.gross-preview div { justify-content:space-between; margin-top:7px; }
+.gross-preview div:last-child { padding-top:10px; border-top:1px solid var(--line); color:#086554; }
+.movement-modal .payroll-base { margin-bottom:14px; background:#effaf6; border-color:#cfeae2; }
+.movement-allocation-details section { min-width:0; overflow-wrap:anywhere; }
+.movement-allocation-details small { display:block; font-size:12px; line-height:1.55; margin-top:3px; }
+.movement-allocation-details strong { white-space:nowrap; }
+.movement-allocation-details div + p { margin-top:16px; }
+.heading-actions { display:flex; gap:9px; flex-shrink:0; }
+.heading-actions .estimate-button,.estimate .secondary-button { display:inline-flex; }
+@media(max-width:480px) {
+  .estimate-button span { display:none; }
+  .heading-actions .estimate-button { width:44px; padding:0; }
+}
+body:has(.estimate[open]) { overflow:hidden; }
+dialog.estimate { width:min(760px,calc(100% - 28px)); max-width:none; border:0; margin:auto; padding:0; color:inherit; }
+.estimate::backdrop { background:rgba(8,24,42,.58); backdrop-filter:blur(5px); }
+.estimate-content { padding:0 clamp(16px,4vw,28px) 24px; }
+.estimate-content > header { display:flex; align-items:center; justify-content:space-between; gap:8px; position:sticky; top:0; z-index:1; padding:14px 0 10px; background:white; border-bottom:1px solid var(--line); }
+.estimate-content h2 { font-size:clamp(18px,4vw,24px); margin:0; }
+.estimate-content .modal-close { position:static; flex-shrink:0; }
+.estimate-check { display:flex; align-items:center; gap:10px; font-size:14px; cursor:pointer; padding:10px 0; }
+.estimate-check input { flex:none; width:18px; height:18px; accent-color:#087961; margin:0; }
+.estimate-grid,.estimate-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr)); gap:14px; }
+.estimate-cards { margin-top:12px; }
+.estimate-cards > div { background:var(--navy); color:white; padding:18px; border-radius:14px; }
+.estimate-cards > div + div { background:#086554; }
+.estimate-cards small { color:#e4eff4; margin:0; }
+.estimate-cards strong { display:block; font:700 28px Manrope,sans-serif; margin:6px 0; }
+.estimate .gross-preview { margin:12px 0 0; }
+.estimate details { border-top:1px solid var(--line); margin-top:18px; padding-top:16px; }
+.estimate summary { cursor:pointer; font-weight:600; }
+.estimate-history { max-height:260px; overflow:auto; margin:10px 0; }
+.estimate-history label { border-top:1px solid var(--line); }
+.estimate-check span { overflow-wrap:anywhere; min-width:0; }

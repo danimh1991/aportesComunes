@@ -1,0 +1,144 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { build } from "esbuild";
+import { calculate } from "../src/calculation.ts";
+
+const people = [{id:1},{id:2}];
+const destinations = [{id:1},{id:2}];
+const rules = destinations.map(({id}) => ({
+  destination_id:id, date_from:"2026-01-01", date_to:"2026-12-31", rate_bps:id===1?2000:1000
+}));
+const gross = {id:1,year:2026,payroll_date:"2026-02-01",concept:"Guardería",
+  person_id:1,destination_id:1,amount_cents:50000,saving_bps:3000};
+function run(a,b,rows) {
+  const net = [a,b].map((amount_cents,i)=>({id:i+1,person_id:i+1,income_date:"2026-02-01",amount_cents}));
+  return calculate(net,rules,destinations,people,rows);
+}
+
+test("El ahorro se queda en el destino y el esfuerzo del pagador se mantiene",()=>{
+  const result = run(265000,200000,[gross]);
+  assert.deepEqual(result.summary.people.map(p=>p.reference),[3000,2000]);
+  assert.deepEqual(result.entries.map(p=>p.amount),[2650,2000]);
+  assert.deepEqual(result.entries.map(p=>p.allocations[1]),[250,400]);
+  assert.deepEqual(result.entries.map(p=>p.allocations[2]),[300,200]);
+  const other = run(300000,165000,[{...gross,person_id:2}]);
+  assert.deepEqual(other.entries.map(p=>p.allocations[1]),[600,50]);
+  assert.equal(other.summary.total,run(300000,200000,[]).summary.total-350);
+});
+
+test("El destino del beneficio cambia el reparto, sin alterar la transferencia total",()=>{
+  const first = {...gross,amount_cents:41300,saving_bps:4300};
+  const here = run(250000,250000,[first]);
+  const there = run(250000,250000,[{...first,saving_destination_id:2}]);
+  assert.equal(here.entries[0].allocations[1],311.67);
+  assert.equal(there.entries[0].allocations[1],134.08);
+  assert.equal(there.entries[0].allocations[2],451.13);
+  assert.equal(here.summary.total,there.summary.total);
+  assert.deepEqual(here.entries[1],there.entries[1]);
+  const mixed = run(250000,250000,[first,{...gross,id:2,saving_destination_id:2}]);
+  assert.deepEqual(mixed.entries[0].grossIds,[1,2]);
+  assert.equal(mixed.entries[0].reference,3085.41);
+  assert.ok(mixed.entries[0].allocations[1]<0);
+});
+
+test("Si hay dos ingresos en el mismo mes, se puede elegir la nómina",()=>{
+  const rows=[1,2].map(id=>({id,person_id:1,income_date:"2026-02-16",amount_cents:100000}));
+  const pending=calculate(rows,rules,destinations,people,[gross]);
+  assert.equal(pending.adjustments.length,1);
+  const linked=calculate(rows,rules,destinations,people,[{...gross,income_id:2}]);
+  assert.equal(linked.adjustments.length,0);
+  assert.deepEqual(linked.entries.map(e=>e.reference),[1000,1350]);
+});
+test("Migraciones y API sobre SQLite en memoria",async()=>{
+  const db = new DatabaseSync(":memory:");
+  for (const file of readdirSync("migrations").sort()) db.exec(readFileSync("migrations/"+file,"utf8"));
+  const bundle = await build({entryPoints:["src/worker.ts"],bundle:true,format:"esm",write:false});
+  const {default:worker} = await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+  const DB = {
+    prepare(sql) {
+      const stmt=db.prepare(sql);
+      let params=[];
+      return {
+        bind(...args){params=args;return this;},
+        first(){return stmt.get(...params);},
+        all(){return {results:stmt.all(...params)};},
+        run(){const r=stmt.run(...params);return {meta:{changes:r.changes,last_row_id:r.lastInsertRowid}};}
+      };
+    },
+    batch(stmts){return stmts.map(stmt=>stmt.all());}
+  };
+  async function api(path,method="GET",body,status=200) {
+    const response=await worker.fetch(new Request("http://localhost/api/"+path,{
+      method,headers:{Cookie:"aportes_session=test"},body:JSON.stringify(body)
+    }),{DB,APP_PIN:"test"});
+    const json=await response.json();
+    assert.equal(response.status,status,JSON.stringify(json.error));
+    return json;
+  }
+  const original=await api("bootstrap?year=2026");
+  const {id}=await api("gross","POST",gross,201);
+  await api("gross/"+id,"PUT",{...gross,saving_bps:4300,saving_destination_id:2});
+  await api("gross/"+id,"PUT",{...gross,saving_destination_id:99999},400);
+  await api("gross/"+id,"PUT",{...gross,saving_bps:10001},400);
+  const updated=await api("bootstrap?year=2026");
+  assert.equal(updated.gross[0].saving_bps,4300);
+  assert.equal(updated.gross[0].saving_destination_id,2);
+  assert.deepEqual(updated.entries.map(e=>e.amount),original.entries.map(e=>e.amount));
+  assert.equal((await api("bootstrap?year=2025")).gross.length,0);
+  await api("gross/"+id,"PUT",{...gross,saving_destination_id:null});
+  const personal=await api("bootstrap?year=2026");
+  assert.equal(personal.gross[0].saving_destination_id,null);
+  assert.equal(personal.personal.length,1);
+  await api("gross/"+id,"DELETE");
+  assert.deepEqual(await api("bootstrap?year=2026"),original);
+  db.close();
+});
+
+test("Ahorro personal proporcional 60/40 y cambio de pagador",()=>{
+  const personal={...gross,saving_destination_id:null};
+  const result=run(265000,200000,[personal]);
+  assert.deepEqual(result.entries.map(e=>e.allocations[1]),[160,340]);
+  assert.deepEqual(result.entries.map(e=>e.allocations[2]),[300,200]);
+  assert.deepEqual(result.personal[0].shares.map(s=>s.cents),[9000,6000]);
+  const other=run(300000,165000,[{...personal,person_id:2}]);
+  assert.deepEqual(other.entries.map(e=>e.allocations[1]),[510,-10]);
+  assert.equal(result.summary.total,other.summary.total);
+});
+
+test("El céntimo sobrante se reparte una vez y se respetan los demás aportes",()=>{
+  const personal={...gross,amount_cents:41300,saving_bps:4300,saving_destination_id:null};
+  const result=run(250000,250000,[personal,{...gross,id:2,saving_destination_id:2}]);
+  assert.equal(result.personal[0].shares.reduce((a,b)=>a+b.cents,0),17759);
+  assert.equal(result.entries[1].allocations[2],250);
+});
+import { estimate, payrolls } from "../src/calculation.ts";
+
+test("Las cinco nóminas más recientes excluyen extras y bonus",()=>{
+  const rows=["Nómina","Nomina marzo","Salario","Sueldo","NÓMINA","Nómina","Nómina extra","Bonus","SS"].map((concept,id)=>({
+    concept,id,person_id:1,income_date:"2026-02-0"+(id+1)
+  }));
+  assert.deepEqual(payrolls(rows,1).map(r=>r.id),[5,4,3,2,1]);
+  assert.deepEqual(payrolls(rows,2),[]);
+});
+
+test("Objetivo conjunto con bruto, sin duplicar coste, y destino individual",()=>{
+  const result=run(265000,200000,[gross]);
+  const data={...result,people,destinations,rules};
+  const samples=data.entries.map(e=>[e]);
+  const simulate=(rows,only,include,goal)=>estimate(data,samples,rows,"2026-02-15",1,only,include,goal);
+  const a=simulate([gross],false,false,150000);
+  assert.equal(a.current.bank,115000);
+  assert.equal(a.proposal.rows[0].rate,2700);
+  assert.equal(a.proposal.bank,150000);
+  assert.equal(simulate([gross],false,true,165000).proposal.rows[0].rate,2000);
+  assert.equal(simulate([gross],true,false,65001).proposal.rows[0].rate,2001);
+  assert.equal(simulate([],false,false,150000).current.bank,150000);
+  assert.equal(simulate([gross],false,false,500000).proposal,null);
+  assert.equal(simulate([{...gross,saving_destination_id:2}],true,false,50000).current.bank,50000);
+  const b=simulate([{...gross,saving_destination_id:null}],false,false,150000);
+  assert.deepEqual(b.current.rows.map(r=>r.bank),[46000,54000]);
+  assert.equal(b.proposal.rows[0].rate,3000);
+  assert.equal(estimate(data,[[],samples[1]],[],"2026-02-15",1,false,false,1),null);
+});
