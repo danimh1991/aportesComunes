@@ -1,4 +1,5 @@
-import { Calculator } from "lucide-react";
+import { Calculator, ChartPie } from "lucide-react";
+import { Balance } from "./Balance";
 import { EstimatePanel } from "./EstimatePanel";
 import { saving as taxSaving } from "./calculation";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -766,6 +767,11 @@ export function App() {
           </div>
           <div className="heading-actions">
             <button className="secondary-button estimate-button" disabled={!data || data.year!==selectedYear}
+              aria-haspopup="dialog" aria-label="Balance de gastos" title="Balance de gastos"
+              onClick={() => openNavigation({view:"balance"})}>
+              <ChartPie size={18}/><span>Balance</span>
+            </button>
+            <button className="secondary-button estimate-button" disabled={!data || data.year!==selectedYear}
               aria-haspopup="dialog" aria-label="Cálculo aproximado" title="Cálculo aproximado"
               onClick={() => openNavigation({view:"estimate"})}>
               <Calculator size={18}/><span>Simular</span>
@@ -790,6 +796,8 @@ export function App() {
             <>
               <GrossPanel data={data} key={data.year} today={today()} request={api} reload={() => load(data.year)} />
 
+              {topNavigation?.view==="balance" && topNavigation.year===data.year &&
+                <Balance key={data.year} data={data} request={api} close={()=>closeNavigation("balance")} />}
               <EstimatePanel key={"estimate-"+data.year} data={data} today={today()} request={api}
                 open={topNavigation?.view==="estimate" && topNavigation.year===data.year}
                 close={()=>closeNavigation("estimate")} />

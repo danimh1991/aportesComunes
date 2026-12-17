@@ -78,6 +78,23 @@ test("Migraciones y API sobre SQLite en memoria",async()=>{
     return json;
   }
   const original=await api("bootstrap?year=2026");
+  const first=await api("balance");
+  const row={category:"Viajes",sub:"Vuelos",date:"2001-02-01",concept:"Vuelo antiguo",cents:1000};
+  const pending={...row,concept:"Sin datos",category:"Otros",sub:"Sin clasificar"};
+  const recent={...row,date:first.since,concept:"Vuelo reciente"};
+  const summaries=[row,recent].map(m=>({month:m.date.slice(0,7),cents:1000,category:m.category,sub:m.sub,count:1}));
+  const ledger={summaries,pending:[pending],recent:[row,recent],rules:[]};
+  const saved=await api("balance","PUT",{revision:first.revision,ledger});
+  assert.deepEqual(saved.ledger.recent,[recent]);
+  await api("balance","PUT",first,409);
+  assert.deepEqual(await api("balance"),saved);
+  await api("balance","PUT",{...saved,ledger:{...ledger,summaries:[]}},400);
+  db.prepare("INSERT INTO balance_records VALUES ('recent',?)").run(JSON.stringify(row));
+  await worker.scheduled({}, {DB});
+  assert.equal(db.prepare("SELECT count(*) AS n FROM balance_records WHERE kind='recent'").get().n,1);
+  assert.deepEqual(await api("balance"),saved);
+  const denied=await worker.fetch(new Request("http://localhost/api/balance"),{DB,APP_PIN:"test"});
+  assert.equal(denied.status,401);
   const {id}=await api("gross","POST",gross,201);
   await api("gross/"+id,"PUT",{...gross,saving_bps:4300,saving_destination_id:2});
   await api("gross/"+id,"PUT",{...gross,saving_destination_id:99999},400);

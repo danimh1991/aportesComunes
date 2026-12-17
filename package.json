@@ -10,7 +10,11 @@
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
+    "@e965/xlsx": "0.20.3",
+    "@types/papaparse": "5.5.3",
     "lucide-react": "0.468.0",
+    "papaparse": "5.7.2",
+    "pdfjs-dist": "6.5.438",
     "react": "19.0.0",
     "react-dom": "19.0.0"
   },

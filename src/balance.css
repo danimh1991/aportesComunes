@@ -1,0 +1,61 @@
+dialog.estimate.balance {width:min(840px,calc(100% - 24px));font-size:14px}
+.balance .estimate-content {background:white}
+.balance p:not(.eyebrow),.balance footer,.balance small {color:#51687d;line-height:1.55;font-size:13px}
+.balance footer {border-top:1px solid var(--line);margin-top:20px;padding-top:14px}
+.balance footer button,.bank-item button,.bank-tools button:not(.secondary-button) {border:0;background:transparent;color:#a13733;padding:6px}
+.balance footer button {display:block;padding-left:0}
+.balance .bank-main {background:#08775f;color:white;border:0}
+.balance button:disabled {opacity:.55;cursor:default}
+.bank-empty {text-align:center;padding:35px 10%;background:#f3f8fa;border-radius:16px;line-height:1.6}
+.bank-empty svg {color:#108d75}
+.bank-empty h3 {margin:8px 0}
+.bank-tools,.bank-item>div,.bank-preview label {display:flex;align-items:center;gap:10px;justify-content:space-between}
+.bank-tools {margin:18px 0;align-items:end;flex-wrap:wrap}
+.bank-tools label {flex:1 1 125px}
+.bank-cols,.bank-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.bank-cols label,.bank-tools label {font-size:12px;font-weight:600;min-width:0}
+.balance select,.balance input:not([type=file],[type=checkbox]) {display:block;min-width:0;width:100%;margin-top:5px;border:1px solid #ccdbe2;background:white;color:var(--navy);font-size:14px;border-radius:10px;padding:8px;height:44px}
+.bank-stats>div {padding:16px;background:var(--navy);color:white;border-radius:14px;font-size:13px}
+.bank-stats strong {display:block;font:700 clamp(16px,3vw,23px) Manrope,sans-serif;margin-top:6px;overflow-wrap:anywhere}
+.bank-stats .short {background:#a53d33}
+.bank-stats .covered {background:#086554}
+.distribution {display:grid;grid-template-columns: 35% minmax(0,1fr);align-items:start;gap:24px;margin:24px 0}
+.ring {width:min(100%,240px);aspect-ratio:1;border-radius:50%;display:grid;place-items:center;justify-self:center}
+.ring div {width:74%;aspect-ratio:1;border-radius:50%;background:white;display:grid;place-content:center;text-align:center;gap:4px}
+.ring strong {font:700 clamp(16px,2.4vw,21px) Manrope,sans-serif}
+.balance .bank-item .bank-save {color:#08775f;font-weight:600}
+.balance .distribution details {margin:0;padding:0}
+.balance summary {display:flex;align-items:center;gap:8px;padding:13px 0;overflow-wrap:anywhere}
+.balance summary::-webkit-details-marker {display:none}
+.balance summary:after {content:"›";font-size:18px;color:#698095}
+.balance details[open]>summary:after {transform:rotate(90deg)}
+.balance summary i {width:10px;height:10px;border-radius:50%;flex:none}
+.balance b {margin-left:auto;white-space:nowrap}
+.balance details details {padding-left:12px;background:#f6fafb}
+.balance details details summary {font-size:13px;padding:9px}
+.bank-item,.bank-preview label {padding:10px 6px;border-top:1px solid var(--line);overflow-wrap:anywhere;font-size:13px}
+.bank-item>div {flex-wrap:wrap}
+.bank-item input,.bank-item select {flex:1 1 95px}
+.bank-preview {max-height:34vh;overflow:auto;margin-bottom:12px}
+.bank-preview label {cursor:pointer}
+.bank-preview input {width:18px;height:18px;accent-color:#08775f;flex:none}
+.bank-preview small {display:block}
+.balance p[role=alert] {color:#a13733}
+@media(max-width:850px) {.page-heading {flex-wrap:wrap;gap:12px}}
+@media(max-width:620px) {
+  .distribution {grid-template-columns:100%;gap:16px}
+  .ring {width:190px}
+  .bank-cols,.bank-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .bank-stats>div {padding:10px}
+  .bank-stats>div:last-child {grid-column:span 2;display:flex;justify-content:space-between;align-items:center}
+  .bank-stats strong {margin:0}
+  .bank-tools .bank-main {width:100%}
+  .balance summary {gap:5px;font-size:13px}
+}
+.balance .bank-sub {padding:6px 0 10px 18px;font-size:13px}
+.bank-sub>div:first-child {display:flex;gap:8px;overflow-wrap:anywhere}
+.bank-track {margin-top:5px;background:#edf2f5;border-radius:4px;overflow:hidden}
+.bank-track div {height:5px;border-radius:4px}
+.balance .bank-review {padding:0 12px;background:#fff7e8;border-radius:12px}
+.balance .bank-review summary {color:#824710}
+.balance .bank-recent {background:#f3f8fa} .balance .bank-recent summary {color:var(--navy)}

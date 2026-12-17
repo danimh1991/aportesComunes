@@ -5,6 +5,7 @@ interface Env {
 }
 
 import { calculate, type Person, type Destination, type RuleRow, type IncomeRow, type Gross } from "./calculation";
+import { balanceApi, prune } from "./balanceStore";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (message: string, status = 400) => json({ error: message }, status);
@@ -71,6 +72,7 @@ async function bootstrap(env: Env, year: number) {
 async function handleApi(request: Request, env: Env, path: string) {
   const url = new URL(request.url);
   if (path === "/api/health") return json({ ok: true });
+  if (path === "/api/balance") return balanceApi(request,env.DB);
 
   if (path === "/api/bootstrap" && request.method === "GET") {
     const currentYear = new Date().getFullYear();
@@ -247,6 +249,9 @@ async function handleApi(request: Request, env: Env, path: string) {
 }
 
 export default {
+  async scheduled(_event,env) {
+    await prune(env.DB);
+  },
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = apiPath(url.pathname);
