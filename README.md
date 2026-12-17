@@ -21,6 +21,10 @@ Selecciona el año del extracto y abre **Balance** junto a **Simular**. Importa 
 - Si coinciden meses, puedes sustituirlos completos o acumular los nuevos gastos. La detección de duplicados compara fecha, concepto normalizado e importe con los movimientos que conservan detalle. Para corregir un periodo antiguo vuelve a importar los meses completos.
 - La versión local anterior permite trasladar los datos desde Balance. Comprueba los meses coincidentes antes de sustituirlos. Borrar Balance elimina los datos compartidos de todos los años y conserva los ingresos y reglas de reparto.
 
+En **Por revisar**, abre un concepto para clasificar juntos los cargos similares. En **Movimientos recientes**, busca por concepto o subcategoría, filtra por categoría y ordena por fecha o importe. El total refleja los cargos visibles. Abre un cargo para editarlo individualmente.
+
+**Recordar para futuras importaciones** está activado por defecto. La regla manual tiene prioridad sobre la clasificación automática. Puedes aplicar el cambio también a coincidencias ya guardadas, incluso de otros periodos mientras tengan detalle. Desmarca la opción de recordar si se trata de una excepción.
+
 ### Activación
 
 Antes de publicar, configura un PIN privado con `npx wrangler secret put APP_PIN`. Aplica la migración `0005_balance.sql` con `npx wrangler d1 migrations apply aportes-comunes-db --remote` antes de desplegar el Worker. El despliegue registra la limpieza diaria de movimientos.

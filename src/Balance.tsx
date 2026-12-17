@@ -1,6 +1,6 @@
 import {useEffect,useMemo,useRef,useState} from "react";
 import {ChartPie,Upload,X,Trash2} from "lucide-react";
-import {detect,extract,normalize,palette,applyRules,empty,importSummary,migrateLedger,resolvePending,withoutDuplicates,type Summary,type Ledger,type Movement,type Label,type Category,type Columns} from "./bank";
+import {detect,extract,normalize,palette,applyRules,empty,importSummary,migrateLedger,resolveGroup,groupMovements,merchant,withoutDuplicates,type Summary,type Ledger,type Movement,type Label,type Category,type Columns} from "./bank";
 import {readBank} from "./readBank";
 import type {Bootstrap} from "./GrossPanel";
 import "./balance.css";
@@ -42,21 +42,87 @@ function Breakdown({rows}:{rows:Summary[]}) {
   </div>
 }
 
-function Review({m,resolve,disabled}:{m:Movement;resolve:(label?:Label)=>void;disabled:boolean}) {
+type Resolve = (rows:Movement[],label:Label|undefined,learn:boolean)=>Promise<void>;
+type ReviewProps = {group:Movement[];matches:Movement[];resolve:Resolve;disabled:boolean;individual?:boolean};
+
+function Review({group,matches,resolve,disabled,individual=false}:ReviewProps) {
+  const m=group[0];
   const [category,setCategory] = useState<Category>(m.category);
   const [sub,setSub] = useState(m.sub==="Sin clasificar"?"":m.sub);
+  const [all,setAll] = useState(!individual);
+  const [learn,setLearn] = useState(true);
+  const selected=all?matches:group;
+  const other=matches.filter(row=>!group.includes(row));
+  const scope=group.length===1?"Solo este cargo":"Solo estos "+group.length+" pendientes";
   return <div className="bank-item">
-    <div><small>{formatDate(m.date)}</small>{m.concept}<b>{money(m.cents)}</b></div>
+    {group.length>1 && <div className="bank-lines">{group.map((row,i)=>
+      <div key={i}><small>{formatDate(row.date)}</small><span>{row.concept}</span><b>{money(row.cents)}</b></div>)}</div>}
     <div><select aria-label="Categoría" value={category} onChange={e=>{setCategory(e.target.value as Category);setSub("")}}>
       {categories.map(c=><option key={c}>{c}</option>)}</select>
       <input aria-label="Subcategoría" placeholder="Subcategoría" value={sub} maxLength={60}
         onChange={e=>setSub(e.target.value)}/></div>
+    <label className="bank-scope"><input type="checkbox" checked={learn} onChange={e=>setLearn(e.target.checked)}/>
+      Recordar para futuras importaciones</label>
+    {!!other.length && <label className="bank-scope"><input type="checkbox" checked={all} onChange={e=>setAll(e.target.checked)}/>
+      Aplicar a los {matches.length} cargos similares ya guardados</label>}
+    {!all && !!other.length && <small>{scope} en el historial.</small>}
+    {all && !!other.length && <details>
+      <summary>También se modificarán otros {other.length} cargos, incluso de otros periodos</summary>
+      <div className="bank-lines">{other.map((row,i)=>
+        <div key={i}><small>{formatDate(row.date)}</small><span>{row.concept} · {row.sub}</span><b>{money(row.cents)}</b></div>)}</div>
+    </details>}
     <div>
-      <button disabled={disabled} onClick={()=>resolve()}><Trash2 size={14}/> Excluir</button>
+      <button disabled={disabled} onClick={()=>{
+        if(confirm("¿Excluir del balance "+group.length+" cargo(s) por "+money(total(group))+"?")) void resolve(group,undefined,false);
+      }}><Trash2 size={14}/> Excluir {group.length>1?group.length:""}</button>
       <button className="bank-save" disabled={disabled || sub.trim()==="Sin clasificar"}
-        onClick={()=>resolve({category,sub:sub.trim()||category})}>Clasificar</button>
+        onClick={()=>void resolve(selected,{category,sub:sub.trim()||category},learn)}>
+        Clasificar {selected.length} · {money(total(selected))}
+      </button>
     </div>
   </div>
+}
+
+type ListProps={groups:Map<string,Movement[]>;disabled:boolean;resolve:Resolve};
+function PendingList({rows,groups,disabled,resolve}:ListProps & {rows:Movement[]}) {
+  const pendingGroups=groupMovements(rows);
+  return <details className="bank-review">
+    <summary>Por revisar ({rows.length})<b>{money(total(rows))}</b></summary>
+    <p>{pendingGroups.size} conceptos. Abre un grupo para clasificarlo. Los pendientes ya cuentan en el balance.</p>
+    {[...pendingGroups].sort((a,b)=>total(b[1])-total(a[1])).map(([name,group])=>
+      <details className="bank-entry" key={name}>
+        <summary><span>{group.length>1?name[0].toUpperCase()+name.slice(1):group[0].concept}
+          <small>{group.length>1?group.length+" cargos":formatDate(group[0].date)}</small></span><b>{money(total(group))}</b></summary>
+        <Review group={group} matches={groups.get(name)!} disabled={disabled} resolve={resolve}/>
+      </details>)}
+  </details>
+}
+
+function RecentList({rows,groups,disabled,resolve}:ListProps & {rows:Movement[]}) {
+  const [query,setQuery]=useState("");
+  const [filter,setFilter]=useState("");
+  const [sort,setSort]=useState("latest");
+  const filtered=rows.filter(m=>(!filter || (filter==="pending"?m.sub==="Sin clasificar":m.category===filter && m.sub!=="Sin clasificar"))
+    && normalize([m.concept,m.category,m.sub,merchant(m.concept)].join(" ")).includes(normalize(query)))
+    .sort((a,b)=>sort==="amount"?b.cents-a.cents:sort==="oldest"?a.date.localeCompare(b.date):b.date.localeCompare(a.date));
+  return <details className="bank-review bank-recent">
+    <summary>Movimientos recientes ({rows.length})</summary>
+    <p>Cargos de los últimos tres meses dentro del periodo elegido. Abre cualquiera para corregirlo o excluirlo.</p>
+    <div className="bank-tools">
+      <label>Buscar<input type="search" placeholder="Concepto o subcategoría" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+      <label>Filtrar por categoría<select value={filter} onChange={e=>setFilter(e.target.value)}>
+        <option value="">Todas</option><option value="pending">Por revisar</option>
+        {categories.map(c=><option key={c}>{c}</option>)}</select></label>
+      <label>Ordenar<select value={sort} onChange={e=>setSort(e.target.value)}>
+        <option value="latest">Más recientes</option><option value="oldest">Más antiguos</option><option value="amount">Mayor gasto</option></select></label>
+    </div>
+    <div className="bank-tools" role="status">{filtered.length} de {rows.length} cargos<b>{money(total(filtered))}</b></div>
+    {filtered.map((m,i)=><details className="bank-entry" key={JSON.stringify([m.date,m.concept,m.cents,m.category,m.sub,i])}>
+      <summary><span>{m.concept}<small>{formatDate(m.date)} · {m.sub==="Sin clasificar"?"Por revisar":m.category+(m.category===m.sub?"":" · "+m.sub)}</small></span>
+        <b>{money(m.cents)}</b></summary>
+      <Review group={[m]} matches={groups.get(merchant(m.concept))!} disabled={disabled} resolve={resolve} individual/>
+    </details>)}
+  </details>
 }
 
 type Sheets = Awaited<ReturnType<typeof readBank>>;
@@ -159,7 +225,9 @@ export function Balance({data,close,request}:Props) {
   const period = year+month;
   const pending = ledger?.pending.filter(m=>m.date.startsWith(period))||[];
   const rows = ledger?.summaries.filter(s=>s.month.startsWith(period))||[];
-  const recent = ledger?.recent.filter(m=>m.date.startsWith(period)).sort((a,b)=>b.date.localeCompare(a.date))||[];
+  const available = useMemo(()=>ledger?[...ledger.pending,...ledger.recent]:[],[ledger]);
+  const groups = useMemo(()=>groupMovements(available),[available]);
+  const recent = available.filter(m=>m.date.startsWith(period) && snapshot && m.date>=snapshot.since);
   const expenses = total(rows)+total(pending);
   const contributions = [...data.entries,...data.adjustments].filter(e=>e.income_date.startsWith(period))
     .reduce((n,e)=>n+Math.round((e.allocations[destination]||0)*100),0);
@@ -196,16 +264,13 @@ export function Balance({data,close,request}:Props) {
     } catch {setError("No se pudo completar el traslado de los datos locales.")}
     finally {setBusy(false)}
   }
-  function review(m:Movement,i:number) {
-    return <Review key={JSON.stringify([m.date,m.concept,m.cents,m.category,m.sub,i])} m={m} disabled={busy}
-      resolve={async label=>{
-        if (!ledger || !snapshot) return;
-        setBusy(true);
-        try {await persist(await resolvePending(ledger,m,label,snapshot.since))}
-        catch {setError("No se pudo actualizar el resumen.")}
-        finally {setBusy(false)}
-      }}/>;
-  }
+  const resolve:Resolve = async (selected,label,learn)=>{
+    if (!ledger || !snapshot) return;
+    setBusy(true);
+    try {await persist(await resolveGroup(ledger,selected,label,snapshot.since,learn))}
+    catch {setError("No se pudo actualizar el resumen.")}
+    finally {setBusy(false)}
+  };
   async function load(f:File) {
     setBusy(true);setError("");
     try {
@@ -247,16 +312,8 @@ export function Balance({data,close,request}:Props) {
           </div>
           <p>Si faltan extractos, el balance del periodo es parcial.</p>
           {!!rows.length && <Breakdown rows={rows}/>}
-          {!!pending.length && <details className="bank-review">
-            <summary>Por revisar ({pending.length})<b>{money(total(pending))}</b></summary>
-            <p>Ya cuentan en el balance. Clasifícalos para incluirlos en el gráfico o excluye los que no sean comunes.</p>
-            {pending.map(review)}
-          </details>}
-          {!!recent.length && <details className="bank-review bank-recent">
-            <summary>Movimientos recientes ({recent.length})</summary>
-            <p>Últimos tres meses. Puedes corregir la clasificación o excluir un cargo del resumen.</p>
-            {recent.map(review)}
-          </details>}
+          {!!pending.length && <PendingList key={period} rows={pending} groups={groups} disabled={busy} resolve={resolve}/>}
+          {!!recent.length && <RecentList key={"recent-"+period} rows={recent} groups={groups} disabled={busy} resolve={resolve}/>}
         </> : <div className="bank-empty"><ChartPie size={38}/><h3>Sin cargos en este periodo</h3>
           Aportes calculados de {money(contributions)}. Importa los gastos de la cuenta común para ver el reparto.</div>}
         <footer>Excel (.xls, .xlsx), CSV o PDF con texto. La cuenta compartida conserva los resúmenes y las reglas. Cada cargo se guarda tres meses desde su fecha o hasta resolverlo si queda pendiente.

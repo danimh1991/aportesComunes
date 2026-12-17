@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {applyRules,cutoff,withoutDuplicates,empty,importSummary,migrateLedger,resolvePending,classify,detect,extract,merchant,parseMoney,parseDate} from "../src/bank.ts";
+import {groupMovements,resolveGroup,palette,applyRules,cutoff,withoutDuplicates,empty,importSummary,migrateLedger,resolvePending,classify,detect,extract,merchant,parseMoney,parseDate} from "../src/bank.ts";
 import {build} from "esbuild";
 import * as xlsx from "@e965/xlsx";
 const result=await build({entryPoints:["src/readBank.ts"],bundle:true,format:"esm",write:false,
@@ -88,4 +88,45 @@ test("Reclasificar y excluir recientes actualiza el total una sola vez",async()=
   const excluded=await resolvePending(edited,edited.recent[0],undefined,since);
   assert.equal(excluded.summaries.length,1);
   assert.equal(excluded.recent.length,0);
+});
+
+test("Agrupar recibos, corregir recientes y aprender para el siguiente mes",async()=>{
+  const since="2026-09-18";
+  const items=parse([["Fecha","Concepto","Importe"],
+    ["12/04/26","Octoppus","-20"],["02/11/26","Recibo Octopus Energy España S.L. Ref AB123","-25"],
+    ["03/12/26","Adeudo SEPA OCTOPPUS factura 90210","-30"],["05/12/26","Octopus Bar","-8"]]).items;
+  const ledger=importSummary(empty,items,false,since);
+  const groups=groupMovements([...ledger.pending,...ledger.recent]);
+  assert.equal(groups.size,2);
+  assert.equal(groups.get("octopus").length,3);
+  const label={category:"Facturas",sub:"Luz"};
+  const done=await resolveGroup(ledger,groups.get("octopus"),label,since,true);
+  assert.equal(done.pending.length,0);
+  assert.equal(done.recent.length,3);
+  assert.equal(done.summaries.filter(s=>s.sub==="Luz").reduce((n,s)=>n+s.cents,0),7500);
+  const next=await applyRules([{...items[0],concept:"Domiciliación Octopus Energy diciembre 2026"},items[3]],done.rules);
+  assert.equal(next[0].sub,"Luz");
+  assert.notEqual(next[1].sub,"Luz");
+  const exception=await resolveGroup(done,[done.recent.find(m=>m.sub==="Luz")],{category:"Gonzalo",sub:"Casa"},since,false);
+  assert.ok(palette.Gonzalo);
+  assert.deepEqual(exception.rules,done.rules);
+  assert.equal(exception.summaries.filter(s=>s.category==="Gonzalo").length,1);
+  assert.equal(exception.summaries.reduce((n,s)=>n+s.cents,0),8300);
+});
+test("Conceptos de comercios distintos mantienen su identidad",()=>{
+  assert.equal(merchant("Recibo domiciliado Clínica Ñandú ref 00231"),merchant("CLINICA NANDU 9876"));
+  assert.notEqual(merchant("Uber Eats"),merchant("Uber"));
+  assert.notEqual(merchant("Recibo 123"),merchant("Recibo 456"));
+});
+test("Una edición individual se aprende para la próxima importación sin cambiar el resto del historial",async()=>{
+  const since="2026-09-01";
+  const items=parse([["Fecha","Concepto","Importe"],["01/10/26","Lidl Madrid","-4"],["02/10/26","Lidl Madrid","-5"]]).items;
+  const ledger=importSummary(empty,items,false,since);
+  const label={category:"Gonzalo",sub:"Merienda"};
+  const edited=await resolveGroup(ledger,[items[0]],label,since,true);
+  assert.equal(edited.recent[0].category,"Supermercados");
+  const persisted=JSON.parse(JSON.stringify(edited));
+  const next=await applyRules([{...items[1],concept:"Pago tarjeta LIDL MADRID 123"}],persisted.rules);
+  assert.equal(next[0].category,"Gonzalo");
+  assert.equal(next[0].sub,"Merienda");
 });

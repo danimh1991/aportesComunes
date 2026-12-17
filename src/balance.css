@@ -59,3 +59,20 @@ dialog.estimate.balance {width:min(840px,calc(100% - 24px));font-size:14px}
 .balance .bank-review {padding:0 12px;background:#fff7e8;border-radius:12px}
 .balance .bank-review summary {color:#824710}
 .balance .bank-recent {background:#f3f8fa} .balance .bank-recent summary {color:var(--navy)}
+.balance .bank-review .bank-entry {padding:0;margin:0;background:transparent;border-top:1px solid var(--line)}
+.balance .bank-entry>summary {padding:12px 0;color:var(--navy)}
+.bank-entry summary span {min-width:0}
+.bank-entry summary small {display:block;font-weight:400}
+.balance .bank-entry .bank-item {background:white;border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}
+.balance .bank-item .bank-scope {display:flex;gap:8px;align-items:center;margin:14px 0;cursor:pointer}
+.balance .bank-scope input {width:18px;height:18px;flex:none;accent-color:#08775f}
+.balance .bank-entry .bank-lines {display:block;max-height:210px;overflow:auto}
+.bank-lines>div {display:flex;align-items:center;gap:10px;padding:6px 0}
+.balance .bank-item .bank-save {background:#08775f;color:white;border-radius:9px;padding:10px}
+.balance .bank-item details {padding:0;margin:6px 0}
+.bank-recent .bank-tools label:first-child {flex:2 1 190px}
+@media(max-width:480px) {
+  .bank-lines>div {flex-wrap:wrap}
+  .bank-lines>div small {width:100%}
+  .balance .bank-entry .bank-item {padding:8px}
+}

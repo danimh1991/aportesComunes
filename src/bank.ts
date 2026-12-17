@@ -1,7 +1,7 @@
 export const palette = {
   Supermercados:"#11967c", Facturas:"#477ae2", Farmacia:"#a06ad6", Restaurantes:"#e68a35",
   Ocio:"#d65e91", Suscripciones:"#21a5c4", Vivienda:"#6054be", Transporte:"#9c762b",
-  Salud:"#c64b53", Seguros:"#557a42", Viajes:"#007caa", Otros:"#718497",
+  Salud:"#c64b53", Seguros:"#557a42", Viajes:"#007caa", Gonzalo:"#b54b86", Otros:"#718497",
 };
 export type Category = keyof typeof palette;
 export type Label = {category:Category; sub:string};
@@ -9,8 +9,32 @@ export type Movement = Label & {date:string; concept:string; cents:number};
 export type Columns = {date:number; concept:number; amount:number; credit:number; start:number; reverse:boolean};
 export const normalize = (s:string) => s.normalize("NFD").replace(/\p{M}/gu,"").toLowerCase()
   .replace(/[^a-z0-9]+/g," ").trim();
-export const merchant = (s:string) => normalize(s).replace(/^(?:(?:pago|con|tarjeta|compra|tpv|en|recibo) )+/,"")
+const previousMerchant = (s:string) => normalize(s).replace(/^(?:(?:pago|con|tarjeta|compra|tpv|en|recibo) )+/,"")
   .replace(/\b\d+\b/g,"").replace(/\s+/g," ").trim() || normalize(s);
+
+// Keep meaningful words (e.g. Uber vs Uber Eats). Only strip bank metadata.
+export function merchant(s:string) {
+  const raw=normalize(s);
+  const name=raw
+    .replace(/\b(?:ref(?:erencia)?|factura|fra|nro|num(?:ero)?|mandato|id|n)\s+(?:n\s+)?(?=\w*\d)[a-z0-9]+\b/g," ")
+    .replace(/\b(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\s+\d{4}\b/g," ")
+    .replace(/\b\d+\b/g," ").replace(/\s+/g," ").trim()
+    .replace(/^(?:(?:pago|con|tarjeta|compra|tpv|en|recibo|domiciliado|domiciliacion|sepa|adeudo|de) )+/,"")
+    .replace(/ (?:s [la](?: u)?|slu|sl|sa|sau)$/,"").trim()
+    .replace(/^octopp?us(?: energy(?: espana)?)?$/,"octopus");
+  return name.length>=3 && !/^(?:recibo|pago|transferencia|bizum|tarjeta|compra|adeudo|factura)$/.test(name)
+    ? name : raw || s.trim();
+}
+
+export function groupMovements(rows:Movement[]) {
+  const groups=new Map<string,Movement[]>();
+  for (const row of rows) {
+    const key=merchant(row.concept);
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key)!.push(row);
+  }
+  return groups;
+}
 
 const rules:[Category,string,RegExp][] = [
   ["Viajes","Vuelos",/\b(ryanair|vueling|iberia|easyjet|air europa|air france|lufthansa|volotea|wizz air|vuelos?|airlines)\b/],
@@ -177,27 +201,36 @@ async function ruleKey(name:string) {
 export async function applyRules(items:Movement[],rules:Ledger["rules"]) {
   if (!rules.length) return items;
   const labels = new Map(rules);
-  const names = new Set(items.map(m=>merchant(m.concept)));
+  const names = new Set(items.flatMap(m=>[merchant(m.concept),previousMerchant(m.concept)]));
   const known = new Map<string,Label>();
   await Promise.all([...names].map(async name=>{
     const label = labels.get(await ruleKey(name));
     if (label) known.set(name,label);
   }));
-  return items.map(m=>({...m,...known.get(merchant(m.concept))}));
+  return items.map(m=>({...m,...(known.get(merchant(m.concept)) ?? known.get(previousMerchant(m.concept)))}));
 }
 
 export async function resolvePending(ledger:Ledger,m:Movement,label?:Label,since=cutoff()):Promise<Ledger> {
-  const pending = ledger.pending.filter(r=>r!==m);
-  const recent = ledger.recent.filter(r=>r!==m);
-  let summaries = ledger.summaries;
-  if (recent.length!==ledger.recent.length) {
-    summaries = summaries.map(s=>s.month===m.date.slice(0,7) && s.category===m.category && s.sub===m.sub
-      ? {...s,cents:s.cents-m.cents,count:s.count-1} : s).filter(s=>s.count>0);
-  } else if (pending.length===ledger.pending.length) throw Error("El movimiento ya no existe.");
+  return resolveGroup(ledger,[m],label,since,true);
+}
+
+export async function resolveGroup(ledger:Ledger,rows:Movement[],label:Label|undefined,since:string,learn:boolean):Promise<Ledger> {
+  const selected=new Set(rows);
+  const pending=ledger.pending.filter(m=>!selected.has(m));
+  const recent=ledger.recent.filter(m=>!selected.has(m));
+  if (!rows.length || selected.size!==rows.length ||
+      ledger.pending.length+ledger.recent.length-pending.length-recent.length!==rows.length ||
+      groupMovements(rows).size!==1) throw Error("Revisa los movimientos seleccionados.");
+  // Only previously classified charges are included in the monthly totals.
+  const deductions=summarize(ledger.recent.filter(m=>selected.has(m)));
+  const summaries=ledger.summaries.map(s=>{
+    const d=deductions.find(r=>s.month===r.month && s.category===r.category && s.sub===r.sub);
+    return d?{...s,cents:s.cents-d.cents,count:s.count-d.count}:s;
+  }).filter(s=>s.count>0);
   if (!label) return {summaries,pending,recent,rules:ledger.rules};
   const rules = new Map(ledger.rules);
-  rules.set(await ruleKey(merchant(m.concept)),label);
-  return importSummary({summaries,pending,recent,rules:[...rules]},[{...m,...label}],false,since);
+  if (learn) rules.set(await ruleKey(merchant(rows[0].concept)),label);
+  return importSummary({summaries,pending,recent,rules:[...rules]},rows.map(m=>({...m,...label})),false,since);
 }
 
 export async function migrateLedger(old:{rows:Movement[];rules:[string,Label][]},since=cutoff()):Promise<Ledger> {
