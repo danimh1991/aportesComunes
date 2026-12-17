@@ -110,7 +110,50 @@ test("Migraciones y API sobre SQLite en memoria",async()=>{
   assert.equal(personal.personal.length,1);
   await api("gross/"+id,"DELETE");
   assert.deepEqual(await api("bootstrap?year=2026"),original);
+  const period={...gross,payroll_date:"2026-12-01",date_to:"2027-01-31"};
+  await api("gross","POST",{...period,date_to:"2026-11-30"},400);
+  await api("gross","POST",{...period,date_to:"2027-02-29"},400);
+  await api("gross","POST",{...period,income_id:1},400);
+  const series=await api("gross","POST",period,201);
+  const january={date:"2027-01-25",personId:1,concept:"Nómina",amount:2000};
+  const income=await api("incomes","POST",{...january,applyGross:false},201);
+  const next=()=>api("bootstrap?year=2027");
+  assert.equal((await next()).entries[0].reference,2000);
+  await api("incomes/"+income.id,"PUT",{...january,applyGross:true});
+  assert.equal((await next()).entries[0].reference,2350);
+  await api("incomes/import","POST",{year:2027,entries:[{...january,concept:"Bonus",applyGross:true},
+    {...january,concept:"Nómina especial",applyGross:false}]},201);
+  assert.deepEqual((await next()).entries.map(e=>e.reference),[2000,2350,2350]);
+  await api("gross/"+series.id,"PUT",{...period,date_to:"2026-12-31"});
+  assert.equal((await next()).gross.length,0);
+  assert.equal((await next()).entries[0].reference,2000);
   db.close();
+});
+
+test("Periodo inclusivo, excepciones por ingreso y meses sin nómina",()=>{
+  const series={...gross,date_to:"2026-04-30"};
+  const entries=["01-31","02-01","02-01","03-15","04-30","05-01"].map((date,id)=>({
+    id:id+1,person_id:1,concept:id===2?"Bonus":"Nómina",income_date:"2026-"+date,amount_cents:200000,
+  }));
+  const project=()=>calculate(entries,rules,destinations,people,[series]);
+  assert.deepEqual(project().entries.map(e=>e.reference),[2000,2350,2000,2350,2350,2000]);
+  entries[1].apply_gross=0;
+  entries[2].apply_gross=1;
+  entries[3].apply_gross=0;
+  assert.deepEqual(project().entries.map(e=>e.reference),[2000,2000,2350,2000,2350,2000]);
+  assert.equal(calculate([],rules,destinations,people,[series]).summary.total,0);
+});
+
+test("El ahorro personal se distribuye una vez por cada nómina del periodo",()=>{
+  const series={...gross,date_to:"2026-04-30",saving_destination_id:null};
+  const entries=[2,3,4].flatMap(m=>[1,2].map(person_id=>({
+    id:m*10+person_id,person_id,concept:"Nómina",income_date:"2026-0"+m+"-25",
+    amount_cents:person_id===1?265000:200000,
+  })));
+  const data=calculate(entries,rules,destinations,people,[series]);
+  assert.equal(data.personal.length,3);
+  assert.deepEqual(data.entries.map(e=>e.allocations[1]),[160,340,160,340,160,340]);
+  assert.deepEqual(data.entries.map(e=>e.discounts.length),[1,1,1,1,1,1]);
 });
 
 test("Ahorro personal proporcional 60/40 y cambio de pagador",()=>{

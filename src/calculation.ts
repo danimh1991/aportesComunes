@@ -1,12 +1,13 @@
 export type Person = { id: number; name: string };
 export type Destination = { id: number; name: string; color: string; sort_order: number };
 export type RuleRow = { id: number; year: number; destination_id: number; destination_name: string; rate_bps: number; date_from: string; date_to: string; person_id: number | null; person_name: string | null };
-export type IncomeRow = { id: number; year: number; income_date: string; concept: string; person_id: number; person_name: string; amount_cents: number };
+export type IncomeRow = { id: number; year: number; income_date: string; concept: string; person_id: number; person_name: string; amount_cents: number; apply_gross?:number|null };
 
 export type Gross = {
   id: number;
   year: number;
   payroll_date: string;
+  date_to?: string | null;
   concept: string;
   person_id: number;
   destination_id: number;
@@ -18,6 +19,29 @@ export type Gross = {
 
 export function saving(row: Gross) {
   return Math.round(row.amount_cents * row.saving_bps / 10000);
+}
+
+export function isPayroll(concept: string) {
+  const name = (concept ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  return /\b(nominas?|sueldos?|salarios?)\b/.test(name)
+    && !/\b(extras?|bonus|extraordinari[oa]s?)\b/.test(name);
+}
+
+export function appliesGross(e: Pick<IncomeRow,"concept"|"apply_gross">) {
+  return e.apply_gross == null ? isPayroll(e.concept) : e.apply_gross === 1;
+}
+
+export function activeOn(g: Gross, date: string) {
+  return !!g.date_to && g.payroll_date <= date && date <= g.date_to;
+}
+
+// Keep one persisted definition, expanding it only for recorded ordinary paychecks.
+function occurrences(rows: Gross[], incomes: IncomeRow[]) {
+  return rows.flatMap(row => {
+    if (!row.date_to) return [row];
+    return incomes.filter(i => i.person_id === row.person_id && activeOn(row,i.income_date) && appliesGross(i))
+      .map(i=>({...row, payroll_date:i.income_date, income_id:i.id}));
+  });
 }
 
 export function matchingIncome(row: Gross, incomes: IncomeRow[]) {
@@ -32,7 +56,8 @@ export function matchingIncome(row: Gross, incomes: IncomeRow[]) {
 export function calculate(incomes: IncomeRow[], rules: RuleRow[], destinations: Destination[], people: Person[], gross: Gross[], prior: {person_id:number; targets:Record<number,number>}[] = []) {
   const groups = new Map<number,Gross[]>();
   const pending: IncomeRow[] = [];
-  for (const row of gross) {
+  const applied = occurrences(gross,incomes);
+  for (const row of applied) {
     const income = matchingIncome(row, incomes);
     const id = income?.id ?? -row.id;
     if (!income) pending.push({
@@ -73,9 +98,9 @@ export function calculate(incomes: IncomeRow[], rules: RuleRow[], destinations: 
   const adjustments = pending.map(movement);
   const all = [...entries, ...adjustments];
   let creditId = Math.min(0,...adjustments.map(e=>e.id))-1;
-  const personal = gross.filter(g=>g.saving_destination_id === null).map(g=>{
+  const personal = applied.filter(g=>g.saving_destination_id === null).map(g=>{
     const id = g.destination_id;
-    const payer = all.find(e=>e.grossIds.includes(g.id))!;
+    const payer = all.find(e=>e.grossIds.includes(g.id) && (!g.date_to || e.id===g.income_id))!;
     // Annual weights use the original targets, independent of all discounts.
     const weights = people.map(p=>[...prior,...all].reduce((sum,e)=>sum+(e.person_id===p.id ? e.targets[id] : 0),0));
     const sum = weights.reduce((a,b)=>a+b,0);
@@ -86,7 +111,7 @@ export function calculate(incomes: IncomeRow[], rules: RuleRow[], destinations: 
     if (sum) for (const {i} of order.slice(0,residual)) amounts[i]++;
     const shares = people.map((p,i)=>{
       const cents = amounts[i];
-      let entry = p.id === g.person_id ? payer : entries.filter(e=>e.person_id===p.id &&
+      let entry = p.id === g.person_id ? payer : entries.filter(e=>e.person_id===p.id && (!g.date_to || appliesGross(e)) &&
         e.income_date.slice(0,7)===g.payroll_date.slice(0,7) && e.targets[id]>0)
         .sort((a,b)=>Number(b.income_date===payer.income_date)-Number(a.income_date===payer.income_date)
           || b.targets[id]-a.targets[id] || b.id-a.id)[0];
@@ -103,7 +128,7 @@ export function calculate(incomes: IncomeRow[], rules: RuleRow[], destinations: 
       }
       return {...p,cents,entryId:entry?.id ?? null};
     });
-    return {grossId:g.id,shares,unallocated:sum ? 0 : saving(g)};
+    return {grossId:g.id,payerId:payer.id,shares,unallocated:sum ? 0 : saving(g)};
   });
   const total = all.reduce((sum,e)=>sum+e.contribution,0);
   return {
@@ -125,11 +150,8 @@ type History = ReturnType<typeof calculate>;
 export type Payroll = History["entries"][number];
 
 export function payrolls(entries: Payroll[], personId: number) {
-  return entries.filter(e => {
-    const name = e.concept.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
-    return e.person_id === personId && /\b(nomina|sueldo|salario)\b/.test(name)
-      && !/\b(extra|extras|bonus|extraordinaria)\b/.test(name);
-  }).sort((a,b)=>b.income_date.localeCompare(a.income_date) || b.id-a.id).slice(0,5);
+  return entries.filter(e => e.person_id === personId && isPayroll(e.concept))
+    .sort((a,b)=>b.income_date.localeCompare(a.income_date) || b.id-a.id).slice(0,5);
 }
 
 export function estimate(data: History & {rules:RuleRow[]; destinations:Destination[]; people:Person[]},
@@ -144,7 +166,7 @@ export function estimate(data: History & {rules:RuleRow[]; destinations:Destinat
     return {id:p.id, year, income_date:date, concept:"Nómina estimada", person_id:p.id,
       person_name:p.name, amount_cents:reference-cost};
   });
-  const gross = repeat.map(g=>({...g,year,payroll_date:date,income_id:g.person_id}));
+  const gross = repeat.map(g=>({...g,year,payroll_date:date,date_to:null,income_id:g.person_id}));
   const paid = gross.filter(g=>!onlyDestination || g.destination_id===destination)
     .reduce((sum,g)=>sum+g.amount_cents,0);
   const prior = [...data.entries,...data.adjustments].filter(e=>e.income_date<=date);

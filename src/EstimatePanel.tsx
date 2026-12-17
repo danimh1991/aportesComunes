@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { estimate, payrolls, saving } from "./calculation";
+import { activeOn, estimate, payrolls, saving } from "./calculation";
 import type { Bootstrap } from "./GrossPanel";
 
 const euro = new Intl.NumberFormat("es-ES",{style:"currency",currency:"EUR"});
@@ -58,8 +58,10 @@ export function EstimatePanel({data,today,request,open,close}:Props) {
     entries.filter(e=>e.person_id===p.id && manual[p.id].includes(e.id)) : payrolls(entries,p.id));
   const recent = new Set(samples.flatMap(rows=>rows[0]?.grossIds ?? []));
   const included = new Set(samples.flat().flatMap(e=>e.grossIds));
-  const options = [data,...older].flatMap(d=>d.gross).filter(g=>included.has(g.id));
-  const repeat = options.filter(g=>choices[g.id] ?? recent.has(g.id));
+  const options = [...data.gross.filter(g=>activeOn(g,date)),
+    ...[data,...older].flatMap(d=>d.gross).filter(g=>!g.date_to && included.has(g.id))];
+  const checked = (g:Bootstrap["gross"][number]) => choices[g.id] ?? (!!g.date_to || recent.has(g.id));
+  const repeat = options.filter(checked);
   const goal = /^\d{1,9}([.,]\d{1,2})?$/.test(amount) ? Math.round(Number(amount.replace(",","."))*100) : null;
   const validDate = date.startsWith(data.year+"-");
   const result = open && validDate ? estimate(data,samples,repeat,date,destination,
@@ -124,11 +126,11 @@ export function EstimatePanel({data,today,request,open,close}:Props) {
         {shown.rows.some(r=>r.amount<0 || r.totalRate>10000 || r.contribution>r.amount+0.005) && <p role="alert">Revisa los importes. La simulación supera el neto disponible de una persona.</p>}
       </>}
       <h3>Aportes en bruto que se repetirán</h3>
-      <p>Se marcan los de la última nómina seleccionada de cada persona. Cada aporte marcado se aplica una vez, con su destino y ahorro fiscal.</p>
+      <p>Se marcan los periodos vigentes en la fecha elegida y los aportes puntuales de la última nómina seleccionada. Cada uno se simula una vez.</p>
       {options.map(g=><label key={g.id} className="estimate-check">
-        <input type="checkbox" checked={choices[g.id] ?? recent.has(g.id)} onChange={e=>setChoices({...choices,[g.id]:e.target.checked})}/>
+        <input type="checkbox" checked={checked(g)} onChange={e=>setChoices({...choices,[g.id]:e.target.checked})}/>
         <span>{g.concept} · {money(g.amount_cents)} · {name(g.destination_id)}
-          <small>{day(g.payroll_date)} · {data.people.find(p=>p.id===g.person_id)?.name} · {money(saving(g))} para {name(g.saving_destination_id)}</small>
+          <small>{day(g.payroll_date)}{g.date_to && " – "+day(g.date_to)} · {data.people.find(p=>p.id===g.person_id)?.name} · {money(saving(g))} para {name(g.saving_destination_id)}</small>
         </span>
       </label>)}
       {!options.length && <small>Sin aportes vinculados a estas nóminas.</small>}

@@ -1,7 +1,7 @@
 import { Calculator, ChartPie } from "lucide-react";
 import { Balance } from "./Balance";
 import { EstimatePanel } from "./EstimatePanel";
-import { saving as taxSaving } from "./calculation";
+import { calculate, isPayroll, saving as taxSaving } from "./calculation";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowUpDown, BarChart3, CalendarDays, Check, ChevronDown, ChevronRight, CirclePlus, Download, FileSpreadsheet, KeyRound, Landmark, Pencil, PiggyBank, Plus, Settings2, Trash2, Upload, UserRound, X } from "lucide-react";
 import { NavigationEntry, useAppHistory } from "./useAppHistory";
@@ -18,12 +18,14 @@ import { GrossPanel, type Bootstrap } from "./GrossPanel";
 type Entry = Bootstrap["entries"][number];
 type Rule = Bootstrap["rules"][number];
 type IncomeForm = {
+  applyGross?: boolean;
   date: string;
   concept: string;
   personId: string;
   amount: string;
 };
 type ImportedIncome = {
+  applyGross?: boolean;
   date: string;
   concept: string;
   personId: number;
@@ -239,6 +241,7 @@ export function App() {
       if (entry && previousEditingId.current !== editingId) {
         setForm({
           date: entry.income_date,
+          applyGross: entry.apply_gross == null ? undefined : !!entry.apply_gross,
           concept: entry.concept,
           personId: String(entry.person_id),
           amount: String(entry.amount).replace(".", ","),
@@ -285,19 +288,20 @@ export function App() {
   }, [editingRuleId, data, selectedYear]);
 
   const numericAmount = Number(form.amount.replace(",", ".")) || 0;
-  const allocations = useMemo(() => {
-    if (!data) return [];
-    return data.destinations
-      .map((destination) => {
-        const rateBps = data.rules.filter((rule) => rule.destination_id === destination.id && rule.date_from <= form.date && rule.date_to >= form.date && (!rule.person_id || String(rule.person_id) === form.personId)).reduce((sum, rule) => sum + rule.rate_bps, 0);
-        return {
-          ...destination,
-          rateBps,
-          value: (numericAmount * rateBps) / 10000,
-        };
-      })
-      .filter((item) => item.rateBps > 0);
-  }, [data, form.date, form.personId, numericAmount]);
+  const applyGross = form.applyGross ?? isPayroll(form.concept);
+  const draft = useMemo(()=>{
+    if (!data || !form.date.startsWith(data.year+"-") || numericAmount<=0) return null;
+    const income = {
+      id:editingId ?? Math.max(0,...data.entries.map(e=>e.id))+1, year:data.year,
+      income_date:form.date, concept:form.concept, person_id:Number(form.personId), person_name:"",
+      amount_cents:Math.round(numericAmount*100), apply_gross:Number(applyGross),
+    };
+    return calculate([income,...data.entries.filter(e=>e.id!==editingId)],data.rules,
+      data.destinations,data.people,data.gross).entries[0];
+  },[data,form,editingId,numericAmount,applyGross]);
+  const allocations = draft && data ? data.destinations.map(d=>({
+    ...d, rateBps:draft.rates[d.id],value:draft.allocations[d.id],
+  })).filter(d=>d.rateBps || d.value) : [];
   const previewTotal = allocations.reduce((sum, item) => sum + item.value, 0);
   const activeDestinations = useMemo(() => data?.summary.destinations.filter((destination) => (destination.total ?? 0) !== 0 || data.gross.some(g => g.destination_id === destination.id || g.saving_destination_id === destination.id) || data.rules.some((rule) => rule.destination_id === destination.id)) ?? [], [data]);
   const selectedMovement = data?.entries.find((entry) => entry.id === selectedMovementId) ?? null;
@@ -355,6 +359,7 @@ export function App() {
         concept: form.concept,
         personId: Number(form.personId),
         amount: numericAmount,
+        applyGross: form.applyGross ?? null,
       };
       await api(editingId ? `/incomes/${editingId}` : "/incomes", {
         method: editingId ? "PUT" : "POST",
@@ -487,7 +492,9 @@ export function App() {
 
   const exportCsv = () => {
     if (!data) return;
-    const lines = [["fecha", "concepto", "persona", "importe"].map(csvCell).join(";"), ...data.entries.map((entry) => [entry.income_date, entry.concept, entry.person_name, entry.amount.toFixed(2).replace(".", ",")].map(csvCell).join(";"))];
+    const lines = [["fecha", "concepto", "persona", "importe", "aplicar aportes brutos"].map(csvCell).join(";"),
+      ...data.entries.map(entry=>[entry.income_date, entry.concept, entry.person_name, entry.amount.toFixed(2).replace(".", ","),
+        entry.apply_gross == null ? "" : entry.apply_gross ? "Sí" : "No"].map(csvCell).join(";"))];
     const url = URL.createObjectURL(
       new Blob([`\uFEFF${lines.join("\r\n")}`], {
         type: "text/csv;charset=utf-8",
@@ -516,6 +523,7 @@ export function App() {
           .trim()
           .toLowerCase();
       const headers = rows[0].map(normalize);
+      const grossColumn = headers.indexOf("aplicar aportes brutos");
       const columns = {
         date: headers.indexOf("fecha"),
         concept: headers.indexOf("concepto"),
@@ -534,7 +542,9 @@ export function App() {
         if (!concept || concept.length > 120) throw new Error(`Revisa el concepto de la fila ${index + 2}.`);
         if (!personId) throw new Error(`La persona de la fila ${index + 2} no coincide con las personas de la aplicación.`);
         if (!Number.isFinite(amount) || amount <= 0) throw new Error(`Revisa el importe de la fila ${index + 2}.`);
-        return { date, concept, personId, amount };
+        const flag = normalize(cells[grossColumn] ?? "");
+        if (!["","si","no","1","0"].includes(flag)) throw new Error(`Revisa «Aplicar aportes brutos» en la fila ${index+2}.`);
+        return { date, concept, personId, amount, applyGross:flag ? flag==="si" || flag==="1" : undefined };
       });
       if (parsed.length > 500) throw new Error("Puedes importar un máximo de 500 movimientos cada vez.");
       setImportRows(parsed);
@@ -839,6 +849,15 @@ export function App() {
                         </div>
                       </label>
                     </div>
+                    <label className="estimate-check">
+                      <input type="checkbox" checked={applyGross} onChange={event=>setForm({...form,applyGross:event.target.checked})}/>
+                      <span>Aplicar aportes brutos
+                        <small className="gross-note">Aplica los periodos vigentes a este ingreso. Los aportes puntuales se vinculan por separado.</small>
+                      </span>
+                    </label>
+                    {draft && draft.grossIds.length>0 && <p className="gross-note">
+                      {data.gross.filter(g=>draft.grossIds.includes(g.id)).map(g=>g.concept).join(" · ")} · Neto de referencia {euro.format(draft.reference)}
+                    </p>}
                     <div className="distribution">
                       <div className="distribution-heading">
                         <span>Reparto calculado</span>
@@ -855,7 +874,7 @@ export function App() {
                           </div>
                         ))
                       ) : (
-                        <p className="empty-inline">No hay reglas aplicables a esta fecha y persona.</p>
+                        <p className="empty-inline">{!draft ? "Introduce el importe y una fecha del año seleccionado para ver el reparto." : "No hay reglas aplicables a esta fecha y persona."}</p>
                       )}
                     </div>
                     <div className="form-actions">
@@ -1063,8 +1082,8 @@ export function App() {
               {data?.gross.filter(g=>selectedMovement.grossIds.includes(g.id)).map(g=>
                 <div key={g.id}><span>{g.concept} · {g.saving_destination_id===null ? "Ahorro personal total" : "Ahorro a "+data.destinations.find(d=>d.id===g.saving_destination_id)?.name}</span>
                   <strong>{euro.format(taxSaving(g)/100)}</strong></div>)}
-              {selectedMovement.discounts.map(discount=>
-                <div key={discount.grossId}><span>Tu ahorro · {data?.gross.find(g=>g.id===discount.grossId)?.concept}</span>
+              {selectedMovement.discounts.map((discount,index)=>
+                <div key={discount.grossId+"-"+index}><span>Tu ahorro · {data?.gross.find(g=>g.id===discount.grossId)?.concept}</span>
                   <strong>− {euro.format(discount.cents/100)}</strong></div>)}
               <p className="eyebrow">Transferencias por destino</p>
               {activeDestinations.map((destination) => (
@@ -1462,7 +1481,7 @@ export function App() {
                 </span>
                 <span>
                   <b>Importar CSV</b>
-                  <small>Columnas: fecha, concepto, persona e importe</small>
+                  <small>Fecha, concepto, persona e importe. Opcionalmente, «Aplicar aportes brutos» (Sí/No).</small>
                 </span>
                 <ChevronRight size={17} />
               </button>

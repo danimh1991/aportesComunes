@@ -205,3 +205,4 @@ dialog.estimate { width:min(760px,calc(100% - 28px)); max-width:none; border:0; 
 .estimate-history { max-height:260px; overflow:auto; margin:10px 0; }
 .estimate-history label { border-top:1px solid var(--line); }
 .estimate-check span { overflow-wrap:anywhere; min-width:0; }
+.gross-note { display:block; font-size:13px; line-height:1.45; color:#546c82; margin:4px 0; }

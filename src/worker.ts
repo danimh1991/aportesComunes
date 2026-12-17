@@ -57,9 +57,11 @@ async function bootstrap(env: Env, year: number) {
     env.DB.prepare("SELECT id, name, color, sort_order FROM destinations ORDER BY sort_order, id"),
     env.DB.prepare(`SELECT r.id, r.year, r.destination_id, d.name AS destination_name, r.rate_bps, r.date_from, r.date_to, r.person_id, p.name AS person_name
       FROM rules r JOIN destinations d ON d.id = r.destination_id LEFT JOIN people p ON p.id = r.person_id WHERE r.year = ? ORDER BY r.date_from, d.sort_order`).bind(year),
-    env.DB.prepare(`SELECT i.id, i.year, i.income_date, i.concept, i.person_id, p.name AS person_name, i.amount_cents
+    env.DB.prepare(`SELECT i.id, i.year, i.income_date, i.concept, i.person_id, p.name AS person_name, i.amount_cents, i.apply_gross
       FROM incomes i JOIN people p ON p.id = i.person_id WHERE i.year = ? ORDER BY i.income_date DESC, i.id DESC`).bind(year),
-    env.DB.prepare("SELECT * FROM gross_contributions WHERE year = ? ORDER BY payroll_date DESC, id DESC").bind(year),
+    env.DB.prepare(`SELECT * FROM gross_contributions
+      WHERE payroll_date <= ? AND COALESCE(date_to, payroll_date) >= ?
+      ORDER BY payroll_date DESC, id DESC`).bind(year+"-12-31",year+"-01-01"),
   ]);
   const years = (yearsResult.results as { year: number }[]).map((item) => item.year);
   const people = peopleResult.results as Person[];
@@ -123,19 +125,24 @@ async function handleApi(request: Request, env: Env, path: string) {
         !await env.DB.prepare("SELECT 1 FROM destinations WHERE id=?").bind(savingDestination).first()))
       return fail("Elige un destino válido para el ahorro fiscal.");
     const income = body.income_id ?? null;
+    const end = body.date_to ?? null;
+    if (end !== null && (typeof end !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(end) ||
+        !Number.isFinite(Date.parse(end)) || new Date(end).toISOString().slice(0,10) !== end ||
+        end < date || end > "2200-12-31" || income !== null))
+      return fail("Revisa el periodo. No se puede vincular una sola nómina a un intervalo.");
     if (income !== null && (!Number.isInteger(income) || !await env.DB.prepare(
       "SELECT 1 FROM incomes WHERE id=? AND person_id=? AND substr(income_date,1,7)=?"
     ).bind(income,person,date.slice(0,7)).first()))
       return fail("La nómina debe ser de la misma persona y mes.");
-    const fields = [date, concept, person, destination, amount, rate, savingDestination, income, body.year];
+    const fields = [date, concept, person, destination, amount, rate, savingDestination, income, end, body.year];
     if (grossMatch) {
       const id = Number(grossMatch[1]);
       const result = await env.DB.prepare(`UPDATE gross_contributions SET payroll_date=?, concept=?, person_id=?,
-        destination_id=?, amount_cents=?, saving_bps=?, saving_destination_id=?, income_id=? WHERE year=? AND id=?`).bind(...fields,id).run();
+        destination_id=?, amount_cents=?, saving_bps=?, saving_destination_id=?, income_id=?, date_to=?, year=? WHERE id=?`).bind(...fields,id).run();
       return result.meta.changes ? json({id}) : fail("No se encontró el aporte en este año.",404);
     }
     const result = await env.DB.prepare(`INSERT INTO gross_contributions
-      (payroll_date,concept,person_id,destination_id,amount_cents,saving_bps,saving_destination_id,income_id,year) VALUES (?,?,?,?,?,?,?,?,?)`).bind(...fields).run();
+      (payroll_date,concept,person_id,destination_id,amount_cents,saving_bps,saving_destination_id,income_id,date_to,year) VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(...fields).run();
     return json({id: result.meta.last_row_id},201);
   }
 
@@ -149,7 +156,8 @@ async function handleApi(request: Request, env: Env, path: string) {
     if (!Number.isSafeInteger(amountCents) || amountCents <= 0) return fail("El importe debe ser mayor que cero.");
     const year = Number(date.slice(0, 4));
     await env.DB.prepare("INSERT OR IGNORE INTO years (year) VALUES (?)").bind(year).run();
-    const result = await env.DB.prepare("INSERT INTO incomes (year, income_date, concept, person_id, amount_cents) VALUES (?, ?, ?, ?, ?)").bind(year, date, concept, personId, amountCents).run();
+    if (body.applyGross != null && typeof body.applyGross !== "boolean") return fail("Revisa la opción de aportes brutos.");
+    const result = await env.DB.prepare("INSERT INTO incomes (year, income_date, concept, person_id, amount_cents, apply_gross) VALUES (?, ?, ?, ?, ?, ?)").bind(year, date, concept, personId, amountCents, body.applyGross == null ? null : Number(body.applyGross)).run();
     return json({ id: result.meta.last_row_id }, 201);
   }
 
@@ -171,7 +179,8 @@ async function handleApi(request: Request, env: Env, path: string) {
       if (!concept || concept.length > 120) throw new Error(`Revisa el concepto de la fila ${index + 2}.`);
       if (!people.has(personId)) throw new Error(`La persona de la fila ${index + 2} no existe.`);
       if (!Number.isSafeInteger(amountCents) || amountCents <= 0) throw new Error(`Revisa el importe de la fila ${index + 2}.`);
-      return { date, concept, personId, amountCents };
+      if (entry.applyGross != null && typeof entry.applyGross !== "boolean") throw new Error(`Revisa los aportes brutos de la fila ${index+2}.`);
+      return { date, concept, personId, amountCents, flag:entry.applyGross == null ? null : Number(entry.applyGross) };
     });
 
     const existingResult = await env.DB.prepare("SELECT income_date, concept, person_id, amount_cents FROM incomes WHERE year = ?").bind(year).all<{ income_date: string; concept: string; person_id: number; amount_cents: number }>();
@@ -184,11 +193,11 @@ async function handleApi(request: Request, env: Env, path: string) {
     });
     if (unique.length) {
       const inserts: D1PreparedStatement[] = [];
-      for (let offset = 0; offset < unique.length; offset += 20) {
-        const chunk = unique.slice(offset, offset + 20);
-        const placeholders = chunk.map(() => "(?, ?, ?, ?, ?)").join(", ");
-        const values = chunk.flatMap((entry) => [year, entry.date, entry.concept, entry.personId, entry.amountCents]);
-        inserts.push(env.DB.prepare(`INSERT INTO incomes (year, income_date, concept, person_id, amount_cents) VALUES ${placeholders}`).bind(...values));
+      for (let offset = 0; offset < unique.length; offset += 16) {
+        const chunk = unique.slice(offset, offset + 16);
+        const placeholders = chunk.map(() => "(?, ?, ?, ?, ?, ?)").join(", ");
+        const values = chunk.flatMap((entry) => [year, entry.date, entry.concept, entry.personId, entry.amountCents, entry.flag]);
+        inserts.push(env.DB.prepare(`INSERT INTO incomes (year, income_date, concept, person_id, amount_cents, apply_gross) VALUES ${placeholders}`).bind(...values));
       }
       await env.DB.batch([env.DB.prepare("INSERT OR IGNORE INTO years (year) VALUES (?)").bind(year), ...inserts]);
     }
@@ -204,7 +213,11 @@ async function handleApi(request: Request, env: Env, path: string) {
     const personId = positiveInt(body.personId, "La persona");
     const amountCents = Math.round(Number(body.amount) * 100);
     if (!concept || concept.length > 120 || amountCents <= 0) return fail("Revisa el concepto y el importe.");
-    await env.DB.prepare("UPDATE incomes SET year = ?, income_date = ?, concept = ?, person_id = ?, amount_cents = ? WHERE id = ?").bind(Number(date.slice(0, 4)), date, concept, personId, amountCents, id).run();
+    if (body.applyGross != null && typeof body.applyGross !== "boolean") return fail("Revisa la opción de aportes brutos.");
+    await env.DB.prepare(`UPDATE incomes SET year = ?, income_date = ?, concept = ?, person_id = ?, amount_cents = ?,
+      apply_gross = CASE WHEN ? THEN ? ELSE apply_gross END WHERE id = ?`)
+      .bind(Number(date.slice(0, 4)), date, concept, personId, amountCents, Number("applyGross" in body),
+        body.applyGross == null ? null : Number(body.applyGross), id).run();
     return json({ id });
   }
   if (incomeMatch && request.method === "DELETE") {
