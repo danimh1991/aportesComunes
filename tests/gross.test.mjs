@@ -51,8 +51,8 @@ test("Si hay dos ingresos en el mismo mes, se puede elegir la nómina",()=>{
   assert.equal(linked.adjustments.length,0);
   assert.deepEqual(linked.entries.map(e=>e.reference),[1000,1350]);
 });
-const parking = {id:1,year:2026,payment_date:"2026-02-01",person_id:1,destination_id:1,
-  concept:"Parking",amount_cents:2500,income_id:null};
+const parking = {id:1,year:2026,date_from:"2026-02-01",date_to:"2026-03-01",person_id:1,destination_id:1,
+  concept:"Parking",amount_cents:2500};
 test("El parking reduce solo la transferencia del pagador a Común después del bruto",()=>{
   const rows = [265000,200000].map((amount_cents,i)=>({id:i+1,year:2026,person_id:i+1,
     income_date:"2026-02-01",amount_cents}));
@@ -72,7 +72,16 @@ test("El saldo directo pendiente se descuenta una sola vez en orden de fecha",()
   const next = apply([rows[0],...first.entries],first.direct[0]);
   assert.deepEqual(next.entries.map(e=>e.allocations[1]),[15,0,20]);
   assert.equal(next.direct[0].remaining,0);
-  assert.deepEqual(apply(rows,{...parking,income_id:1}).entries.map(e=>e.allocations[1]),[20,15,0]);
+  const limited = apply(rows,{...parking,date_to:"2026-02-01"});
+  assert.deepEqual(limited.entries.map(e=>e.allocations[1]),[20,0,20]);
+  assert.equal(limited.direct[0].remaining,500);
+});
+test("Los aportes que caducan antes tienen prioridad al solaparse",()=>{
+  const rows = [2,3].map(id=>({id,year:2026,person_id:1,income_date:"2026-0"+id+"-01",amount_cents:10000}));
+  const short = {...parking,id:2,date_to:"2026-02-28",amount_cents:1500};
+  const result = calculate(rows,rules,destinations,people,[],[],[parking,short]);
+  assert.deepEqual(result.direct.map(d=>d.remaining),[0,0]);
+  assert.deepEqual(result.entries.map(e=>e.allocations[1]),[0,0]);
 });
 test("Migraciones y API sobre SQLite en memoria",async()=>{
   const db = new DatabaseSync(":memory:");
@@ -104,13 +113,22 @@ test("Migraciones y API sobre SQLite en memoria",async()=>{
   const direct = await api("direct","POST",parking,201);
   const path = "direct/"+direct.id;
   await api(path,"PUT",{...parking,amount_cents:-1},400);
-  await api(path,"PUT",{...parking,payment_date:"2026-02-30"},400);
-  await api(path,"PUT",{...parking,income_id:999999},400);
-  await api(path,"PUT",{...parking,amount_cents:1234});
-  assert.equal((await api("bootstrap?year=2026")).direct[0].amount_cents,1234);
+  for (const invalid of [{date_from:"2026-02-30"},{date_to:"2026-02-29"},{date_to:"2026-01-31"},
+    {date_to:"2027-01-01"},{date_to:null}]) await api(path,"PUT",{...parking,...invalid},400);
+  await api(path,"PUT",{...parking,amount_cents:1234,date_to:"2026-02-28"});
+  const edited = (await api("bootstrap?year=2026")).direct[0];
+  assert.equal(edited.amount_cents,1234);
+  assert.equal(edited.date_from,parking.date_from);
+  assert.equal(edited.date_to,"2026-02-28");
   assert.equal((await api("bootstrap?year=2025")).direct.length,0);
   await api(path,"DELETE");
   assert.deepEqual(await api("bootstrap?year=2026"),original);
+  const legacy = db.prepare(`INSERT INTO direct_contributions(year,payment_date,concept,person_id,destination_id,amount_cents)
+    VALUES(2026,'2026-04-02','Parking',1,1,2500)`).run();
+  const old = (await api("bootstrap?year=2026")).direct[0];
+  assert.equal(old.date_from,"2026-04-02");
+  assert.equal(old.date_to,"2026-12-31");
+  await api("direct/"+legacy.lastInsertRowid,"DELETE");
   const first=await api("balance");
   const row={category:"Viajes",sub:"Vuelos",date:"2001-02-01",concept:"Vuelo antiguo",cents:1000};
   const pending={...row,concept:"Sin datos",category:"Otros",sub:"Sin clasificar"};

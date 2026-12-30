@@ -62,7 +62,11 @@ async function bootstrap(env: Env, year: number) {
     env.DB.prepare(`SELECT * FROM gross_contributions
       WHERE payroll_date <= ? AND COALESCE(date_to, payroll_date) >= ?
       ORDER BY payroll_date DESC, id DESC`).bind(year+"-12-31",year+"-01-01"),
-    env.DB.prepare("SELECT * FROM direct_contributions WHERE year=?").bind(year),
+    env.DB.prepare(`SELECT d.id,d.year,d.concept,d.person_id,d.destination_id,d.amount_cents,
+      COALESCE(i.income_date,d.payment_date) AS date_from,
+      COALESCE(d.date_to,d.year || '-12-31') AS date_to, i.id AS legacy_income_id
+      FROM direct_contributions d LEFT JOIN incomes i ON d.income_id=i.id
+        AND i.person_id=d.person_id AND i.year=d.year WHERE d.year=?`).bind(year),
   ]);
   const years = (yearsResult.results as { year: number }[]).map((item) => item.year);
   const people = peopleResult.results as Person[];
@@ -108,26 +112,25 @@ async function handleApi(request: Request, env: Env, path: string) {
   }
   if ((path === "/api/direct" && request.method === "POST") || (directMatch && request.method === "PUT")) {
     const body = await parseBody(request) as Partial<Direct>;
-    const {year, payment_date:date, person_id:person, destination_id:destination, amount_cents:amount, income_id:income=null} = body;
+    const {year, date_from:start, date_to:end, person_id:person, destination_id:destination, amount_cents:amount} = body;
     const concept = typeof body.concept === "string" ? body.concept.trim() : "";
-    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
-        new Date(date).toISOString().slice(0,10)!==date || Number(date.slice(0,4))!==year ||
-        !concept || concept.length>120 || typeof amount!=="number" || !Number.isSafeInteger(amount) ||
+    const inYear = (date:unknown):date is string => typeof date==="string" && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      Number(date.slice(0,4))===year && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10)===date;
+    if (!inYear(start) || !inYear(end) || start>end)
+      return fail("Elige un periodo válido dentro del año seleccionado.");
+    if (!concept || concept.length>120 || typeof amount!=="number" || !Number.isSafeInteger(amount) ||
         amount<=0 || amount>900000000000 || !Number.isInteger(person) || !Number.isInteger(destination))
       return fail("Revisa los datos del aporte directo.");
     if (!await env.DB.prepare("SELECT 1 FROM people, destinations, years WHERE people.id=? AND destinations.id=? AND years.year=?")
       .bind(person,destination,year).first()) return fail("Revisa la persona, el destino y el año.");
-    if (income!==null && (!Number.isInteger(income) || !await env.DB.prepare(
-      "SELECT 1 FROM incomes WHERE id=? AND person_id=? AND year=?").bind(income,person,year).first()))
-      return fail("Elige un ingreso de esa persona y año.");
-    const fields = [year,date,concept,person,destination,amount,income];
+    const fields = [year,start,concept,person,destination,amount,end];
     if (directMatch) {
       const result = await env.DB.prepare(`UPDATE direct_contributions SET year=?,payment_date=?,concept=?,
-        person_id=?,destination_id=?,amount_cents=?,income_id=? WHERE id=?`).bind(...fields,Number(directMatch[1])).run();
+        person_id=?,destination_id=?,amount_cents=?,date_to=?,income_id=NULL WHERE id=?`).bind(...fields,Number(directMatch[1])).run();
       return result.meta.changes ? json({ok:true}) : fail("No se encontró el aporte.",404);
     }
     const result = await env.DB.prepare(`INSERT INTO direct_contributions
-      (year,payment_date,concept,person_id,destination_id,amount_cents,income_id) VALUES (?,?,?,?,?,?,?)`).bind(...fields).run();
+      (year,payment_date,concept,person_id,destination_id,amount_cents,date_to) VALUES (?,?,?,?,?,?,?)`).bind(...fields).run();
     return json({id:result.meta.last_row_id},201);
   }
 

@@ -6,12 +6,13 @@ export type IncomeRow = { id: number; year: number; income_date: string; concept
 export type Direct = {
   id:number;
   year:number;
-  payment_date:string;
+  date_from:string;
+  date_to:string;
   concept:string;
   person_id:number;
   destination_id:number;
   amount_cents:number;
-  income_id:number|null;
+  legacy_income_id?:number|null;
 };
 
 export type Gross = {
@@ -144,12 +145,14 @@ export function calculate(incomes: IncomeRow[], rules: RuleRow[], destinations: 
   });
   // Apply out-of-pocket payments after all percentage and payroll calculations.
   const ordered = [...entries].sort((a,b)=>a.income_date.localeCompare(b.income_date) || a.id-b.id);
-  const payments = [...direct].sort((a,b)=>a.payment_date.localeCompare(b.payment_date) || a.id-b.id).map(row=>{
-    const candidates = ordered.filter(e=>e.person_id===row.person_id && e.year===row.year);
-    const start = candidates.findIndex(e=>row.income_id == null
-      ? e.income_date >= row.payment_date : e.id===row.income_id);
+  // Use credits that expire sooner first when periods overlap.
+  const payments = [...direct].sort((a,b)=>a.date_to.localeCompare(b.date_to) ||
+    a.date_from.localeCompare(b.date_from) || a.id-b.id).map(row=>{
     let remaining = row.amount_cents;
-    for (const entry of start<0 ? [] : candidates.slice(start)) {
+    for (const entry of ordered) {
+      if (entry.person_id!==row.person_id || entry.year!==row.year ||
+          entry.income_date<row.date_from || entry.income_date>row.date_to) continue;
+      if (row.legacy_income_id && entry.income_date===row.date_from && entry.id<row.legacy_income_id) continue;
       const available = entry.allocations[row.destination_id];
       const cents = Math.min(remaining, Math.round(available*100));
       if (!(cents>0)) continue;
