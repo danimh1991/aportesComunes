@@ -178,6 +178,34 @@ test("Migraciones y API sobre SQLite en memoria",async()=>{
   await api("gross/"+series.id,"PUT",{...period,date_to:"2026-12-31"});
   assert.equal((await next()).gross.length,0);
   assert.equal((await next()).entries[0].reference,2000);
+  const active = (await next()).previousRules;
+  assert.deepEqual(active.map(r=>[r.destination_id,r.rate_bps,r.person_id]),[[1,2700,null],[2,700,null],[3,100,null]]);
+  const periods = active.map(r=>({id:r.id,start:"2027-01-01",end:"2027-12-31"}));
+  periods[0].start="2027-02-01";
+  const copy = (rows,status)=>api("rules/copy","POST",{year:2027,periods:rows},status);
+  await copy(periods.slice(1),409);
+  await copy([...periods,periods[0]],400);
+  for (const end of ["2027-01-31","2027-02-29","2028-01-01"])
+    await copy([{...periods[0],end},...periods.slice(1)],400);
+  assert.equal((await next()).rules.length,0);
+  assert.equal((await copy(periods,201)).count,3);
+  await copy(periods,409);
+  const copied = await next();
+  assert.equal(copied.rules.length,3);
+  assert.deepEqual(copied.previousRules,[]);
+  assert.equal(copied.rules.find(r=>r.destination_id===1).date_from,"2027-02-01");
+  assert.equal(copied.entries[0].allocations[1],0);
+  assert.equal(copied.entries[0].allocations[2],140);
+  assert.deepEqual((await api("bootstrap?year=2026")).rules,original.rules);
+  await api("years","POST",{year:2028},201);
+  await api("years","POST",{year:2029},201);
+  await api("rules","POST",{year:2028,destinationId:1,percentage:12.34,dateFrom:"2028-02-29",dateTo:"2028-10-31",personId:2},201);
+  const previous = (await api("bootstrap?year=2029")).previousRules;
+  assert.equal(previous.length,1);
+  await api("rules/copy","POST",{year:2029,periods:[{id:previous[0].id,start:"2029-01-01",end:"2029-12-31"}]},201);
+  const personalRule = (await api("bootstrap?year=2029")).rules[0];
+  assert.equal(personalRule.rate_bps,1234);
+  assert.equal(personalRule.person_id,2);
   db.close();
 });
 

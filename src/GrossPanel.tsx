@@ -9,6 +9,7 @@ export type Bootstrap = Result & {
   people: Person[];
   destinations: Destination[];
   rules: RuleRow[];
+  previousRules: RuleRow[];
 };
 
 // Combined marginal rates, Ley 35/2006 art. 63 and Madrid DL 1/2010 art. 1.

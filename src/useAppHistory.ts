@@ -4,6 +4,7 @@ export type NavigationEntry =
   | { view: "balance"; year: number }
   | { view: "estimate"; year: number }
   | { view: "rules"; year: number }
+  | { view: "rule-copy"; year: number }
   | { view: "rule-edit"; year: number; id: number }
   | { view: "year-new"; year: number }
   | { view: "destination-new"; year: number }
@@ -21,6 +22,7 @@ const validViews = new Set<NavigationEntry["view"]>([
   "balance",
   "estimate",
   "rules",
+  "rule-copy",
   "rule-edit",
   "year-new",
   "destination-new",

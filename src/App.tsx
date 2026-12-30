@@ -1,4 +1,4 @@
-import { Calculator, ChartPie } from "lucide-react";
+import { Calculator, ChartPie, Copy } from "lucide-react";
 import { Balance } from "./Balance";
 import { EstimatePanel } from "./EstimatePanel";
 import { calculate, isPayroll, saving as taxSaving } from "./calculation";
@@ -36,6 +36,48 @@ type AuthState = "checking" | "locked" | "authenticated";
 type NavigationTarget = {
   [View in NavigationEntry["view"]]: Omit<Extract<NavigationEntry, { view: View }>, "year">;
 }[NavigationEntry["view"]];
+
+function CopyRules({data,cancel,saved}:{data:Bootstrap;cancel:()=>void;saved:(count:number)=>Promise<void>}) {
+  const {year,previousRules} = data;
+  const first = year+"-01-01", last = year+"-12-31";
+  const [periods,setPeriods] = useState(()=>previousRules.map(r=>({id:r.id,start:first,end:last})));
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState("");
+  function change(id:number,field:"start"|"end",value:string) {
+    setPeriods(rows=>rows.map(row=>row.id===id ? {...row,[field]:value} : row));
+  }
+  async function submit(event:FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const {count} = await api<{count:number}>("/rules/copy",{
+        method:"POST",body:JSON.stringify({year,periods}),
+      });
+      await saved(count);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "No se pudieron copiar las reglas.");
+      setBusy(false);
+    }
+  }
+  const cutoff = [previousRules[0].date_to,(year-1)+"-12-31"].sort()[0];
+  return <form onSubmit={submit} className="copy-rules">
+    <h2 id="rules-title">Copiar reglas a {year}</h2>
+    <p className="modal-intro">Estas son las reglas vigentes el {cutoff.split("-").reverse().join("/")}. Ajusta los periodos o déjalos para todo {year}. Al guardar se recalcularán los ingresos de {year}.</p>
+    {previousRules.map((rule,i)=><fieldset key={rule.id} className="rule-form" disabled={busy}>
+      <legend>{rule.destination_name} · {(rule.rate_bps/100).toLocaleString("es-ES")} % · {rule.person_name ?? "Ambos"}</legend>
+      <label><span>Desde</span><input type="date" required min={first} max={last} value={periods[i].start}
+        onChange={e=>change(rule.id,"start",e.target.value)}/></label>
+      <label><span>Hasta</span><input type="date" required min={periods[i].start || first} max={last} value={periods[i].end}
+        onChange={e=>change(rule.id,"end",e.target.value)}/></label>
+    </fieldset>)}
+    {error && <p role="alert">{error}</p>}
+    <div className="rule-form-actions">
+      <button type="button" className="cancel-button" disabled={busy} onClick={cancel}>Cancelar</button>
+      <button className="primary-button" disabled={busy}>{busy ? "Guardando…" : "Guardar reglas en "+year}</button>
+    </div>
+  </form>;
+}
 
 class ApiError extends Error {
   constructor(
@@ -163,6 +205,9 @@ export function App() {
   const topNavigation = navigationStack.at(-1);
   const findNavigation = <T extends NavigationEntry["view"]>(view: T) => [...navigationStack].reverse().find((entry) => entry.view === view) as Extract<NavigationEntry, { view: T }> | undefined;
   const rulesOpen = navigationStack.some((entry) => entry.view === "rules");
+  const canCopyRules = data?.year===selectedYear && !data.rules.length && data.previousRules.length>0;
+  const copyButton = canCopyRules && <button type="button" className="secondary-button copy-button"
+    onClick={()=>openNavigation({view:"rule-copy"})}><Copy size={17}/>Copiar reglas del año anterior</button>;
   const yearOpen = Boolean(findNavigation("year-new"));
   const destinationOpen = Boolean(findNavigation("destination-new"));
   const dataOpen = Boolean(findNavigation("data"));
@@ -930,9 +975,10 @@ export function App() {
                         </button>
                       ))
                     ) : (
-                      <p className="empty-state">Añade un destino y una regla para empezar el reparto.</p>
+                      <p className="empty-state">{canCopyRules ? "Todavía no hay reglas para "+selectedYear+"." : "Añade un destino y una regla para empezar el reparto."}</p>
                     )}
                   </div>
+                  {copyButton}
                   <button className="text-button" onClick={() => openNavigation({ view: "rules" })}>
                     Ver y editar reglas
                   </button>
@@ -1132,7 +1178,7 @@ export function App() {
         </div>
       )}
 
-      {rulesOpen && !destinationOpen && data && (
+      {(rulesOpen || topNavigation?.view==="rule-copy") && !destinationOpen && data && (
         <div
           className="modal-backdrop"
           role="presentation"
@@ -1145,8 +1191,15 @@ export function App() {
               <X size={19} />
             </button>
             <p className="eyebrow">Configuración de {selectedYear}</p>
+            {topNavigation?.view==="rule-copy" && canCopyRules ? <CopyRules key={selectedYear} data={data}
+              cancel={()=>closeNavigation("rule-copy")} saved={async count=>{
+                closeNavigation("rule-copy");
+                setToast(count===1 ? "1 regla copiada" : count+" reglas copiadas");
+                await load(selectedYear);
+              }}/> : <>
             <h2 id="rules-title">{editingRuleId ? "Editar regla" : "Reglas de reparto"}</h2>
             <p className="modal-intro">{editingRuleId ? "Los movimientos ya guardados se recalcularán al guardar los cambios." : "Cada ingreso aplica las reglas activas en su fecha. Las reglas para una persona se suman a las de “Ambos”."}</p>
+            {copyButton}
             <form className="rule-form" onSubmit={saveRule}>
               <label>
                 <span>Destino</span>
@@ -1246,6 +1299,7 @@ export function App() {
                 </div>
               ))}
             </div>
+            </>}
           </section>
         </div>
       )}
@@ -1535,7 +1589,7 @@ export function App() {
             </button>
             <p className="eyebrow">Nuevo ejercicio</p>
             <h2 id="year-title">Crear un año</h2>
-            <p className="modal-intro">El año se crea vacío. Después puedes definir sus reglas de reparto.</p>
+            <p className="modal-intro">El año se crea vacío. Después podrás copiar las últimas reglas activas del año anterior o crear otras.</p>
             <form onSubmit={createYear}>
               <label>
                 <span>Año</span>

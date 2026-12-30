@@ -153,6 +153,11 @@ main { max-width: 1240px; margin: 0 auto; padding-top: 40px; padding-right: max(
   .movement-main-details { grid-template-columns: 1fr; }
 }
 
+.secondary-button.copy-button { display:flex; width:100%; margin:0 0 16px; padding:10px 12px; color:#09604f; background:#e6faf5; border-color:#b9e8dd; }
+.copy-rules .rule-form { margin:0 0 16px; min-width:0; }
+.copy-rules legend { padding:0 6px; font-size:14px; font-weight:700; color:var(--navy); overflow-wrap:anywhere; }
+.copy-rules label,.copy-rules input { min-width:0; }
+.copy-rules [role=alert] { color:#993c24; }
 .gross-panel { margin-bottom:18px; scroll-margin-top:100px; }
 .gross-toggle,.gross-item,.gross-actions,.gross-preview div { display:flex; align-items:center; gap:10px; }
 .gross-toggle { width:100%; border:0; background:none; text-align:left; color:var(--navy); padding:0; justify-content:space-between; font:700 18px Manrope,sans-serif; }

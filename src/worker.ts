@@ -50,8 +50,22 @@ function validDate(value: unknown, label: string) {
   return text;
 }
 
+function dateInYear(date:unknown,year:unknown):date is string {
+  return typeof date==="string" && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+    Number(date.slice(0,4))===year && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10)===date;
+}
+
+// Only the rules in force together on the last covered day of the previous year.
+const lastRules = `WITH previous AS (
+  SELECT * FROM rules WHERE year=?1-1 AND date_from<=printf('%04d-12-31',?1-1)
+    AND date_to>=printf('%04d-01-01',?1-1)
+), latest AS (
+  SELECT * FROM previous WHERE date_to >= (SELECT min(max(date_to),printf('%04d-12-31',?1-1)) FROM previous)
+    AND NOT EXISTS (SELECT 1 FROM rules WHERE year=?1)
+)`;
+
 async function bootstrap(env: Env, year: number) {
-  const [yearsResult, peopleResult, destinationResult, ruleResult, incomeResult, grossResult, directResult] = await env.DB.batch([
+  const [yearsResult, peopleResult, destinationResult, ruleResult, incomeResult, grossResult, directResult, previousResult] = await env.DB.batch([
     env.DB.prepare("SELECT year FROM years ORDER BY year DESC"),
     env.DB.prepare("SELECT id, name FROM people ORDER BY id"),
     env.DB.prepare("SELECT id, name, color, sort_order FROM destinations ORDER BY sort_order, id"),
@@ -67,13 +81,17 @@ async function bootstrap(env: Env, year: number) {
       COALESCE(d.date_to,d.year || '-12-31') AS date_to, i.id AS legacy_income_id
       FROM direct_contributions d LEFT JOIN incomes i ON d.income_id=i.id
         AND i.person_id=d.person_id AND i.year=d.year WHERE d.year=?`).bind(year),
+    env.DB.prepare(`${lastRules} SELECT r.*,d.name AS destination_name,p.name AS person_name
+      FROM latest r JOIN destinations d ON d.id=r.destination_id LEFT JOIN people p ON p.id=r.person_id
+      ORDER BY d.sort_order,r.person_id,r.id`).bind(year),
   ]);
   const years = (yearsResult.results as { year: number }[]).map((item) => item.year);
   const people = peopleResult.results as Person[];
   const destinations = destinationResult.results as Destination[];
   const rules = ruleResult.results as RuleRow[];
   const incomes = incomeResult.results as IncomeRow[];
-  return { year, years, people, destinations, rules, ...calculate(incomes, rules, destinations, people, grossResult.results as Gross[], [], directResult.results as Direct[]) };
+  return { year, years, people, destinations, rules, previousRules:previousResult.results,
+    ...calculate(incomes, rules, destinations, people, grossResult.results as Gross[], [], directResult.results as Direct[]) };
 }
 
 async function handleApi(request: Request, env: Env, path: string) {
@@ -114,9 +132,7 @@ async function handleApi(request: Request, env: Env, path: string) {
     const body = await parseBody(request) as Partial<Direct>;
     const {year, date_from:start, date_to:end, person_id:person, destination_id:destination, amount_cents:amount} = body;
     const concept = typeof body.concept === "string" ? body.concept.trim() : "";
-    const inYear = (date:unknown):date is string => typeof date==="string" && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
-      Number(date.slice(0,4))===year && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10)===date;
-    if (!inYear(start) || !inYear(end) || start>end)
+    if (!dateInYear(start,year) || !dateInYear(end,year) || start>end)
       return fail("Elige un periodo válido dentro del año seleccionado.");
     if (!concept || concept.length>120 || typeof amount!=="number" || !Number.isSafeInteger(amount) ||
         amount<=0 || amount>900000000000 || !Number.isInteger(person) || !Number.isInteger(destination))
@@ -257,6 +273,27 @@ async function handleApi(request: Request, env: Env, path: string) {
   if (incomeMatch && request.method === "DELETE") {
     await env.DB.prepare("DELETE FROM incomes WHERE id = ?").bind(Number(incomeMatch[1])).run();
     return json({ ok: true });
+  }
+
+  if (path === "/api/rules/copy" && request.method === "POST") {
+    const body = await parseBody(request);
+    const year = positiveInt(body.year,"El año");
+    const periods = body.periods;
+    if (!Array.isArray(periods) || !periods.length || periods.some(p=>!Number.isInteger(p?.id) ||
+        !dateInYear(p.start,year) || !dateInYear(p.end,year) || p.start>p.end) ||
+        new Set(periods.map(p=>p.id)).size!==periods.length)
+      return fail("Revisa los periodos de las reglas. Las fechas deben pertenecer al año seleccionado.");
+    // Validate the entire selection and insert in one statement, including on concurrent retries.
+    const result = await env.DB.prepare(`${lastRules}, matched AS (
+      SELECT r.*,json_extract(j.value,'$.start') AS start_date,json_extract(j.value,'$.end') AS end_date
+      FROM latest r JOIN json_each(?2) j ON r.id=json_extract(j.value,'$.id')
+    )
+    INSERT INTO rules(year,destination_id,rate_bps,date_from,date_to,person_id)
+    SELECT ?1,destination_id,rate_bps,start_date,end_date,person_id FROM matched
+    WHERE (SELECT count(*) FROM matched)=?3 AND (SELECT count(*) FROM latest)=?3
+      AND EXISTS (SELECT 1 FROM years WHERE year=?1)`).bind(year,JSON.stringify(periods),periods.length).run();
+    if (!result.meta.changes) return fail("Las reglas han cambiado o el año ya tiene reglas. Vuelve a cargar los datos.",409);
+    return json({count:result.meta.changes},201);
   }
 
   if (path === "/api/rules" && request.method === "POST") {
