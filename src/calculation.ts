@@ -3,6 +3,17 @@ export type Destination = { id: number; name: string; color: string; sort_order:
 export type RuleRow = { id: number; year: number; destination_id: number; destination_name: string; rate_bps: number; date_from: string; date_to: string; person_id: number | null; person_name: string | null };
 export type IncomeRow = { id: number; year: number; income_date: string; concept: string; person_id: number; person_name: string; amount_cents: number; apply_gross?:number|null };
 
+export type Direct = {
+  id:number;
+  year:number;
+  payment_date:string;
+  concept:string;
+  person_id:number;
+  destination_id:number;
+  amount_cents:number;
+  income_id:number|null;
+};
+
 export type Gross = {
   id: number;
   year: number;
@@ -53,7 +64,7 @@ export function matchingIncome(row: Gross, incomes: IncomeRow[]) {
   return month.length === 1 ? month[0] : undefined;
 }
 
-export function calculate(incomes: IncomeRow[], rules: RuleRow[], destinations: Destination[], people: Person[], gross: Gross[], prior: {person_id:number; targets:Record<number,number>}[] = []) {
+export function calculate(incomes: IncomeRow[], rules: RuleRow[], destinations: Destination[], people: Person[], gross: Gross[], prior: {person_id:number; targets:Record<number,number>}[] = [], direct:Direct[] = []) {
   const groups = new Map<number,Gross[]>();
   const pending: IncomeRow[] = [];
   const applied = occurrences(gross,incomes);
@@ -91,6 +102,7 @@ export function calculate(incomes: IncomeRow[], rules: RuleRow[], destinations: 
     }
     const allocations = Object.fromEntries(Object.entries(cents).map(([id,value])=>[id,value/100]));
     return {...income, amount:income.amount_cents/100, reference:reference/100, allocations, targets, rates,
+      directPayments: [] as {id:number; cents:number}[],
       discounts: [] as {grossId:number; cents:number}[],
       grossIds:linked.map(g=>g.id), contribution:Object.values(cents).reduce((a,b)=>a+b,0)/100};
   }
@@ -130,9 +142,28 @@ export function calculate(incomes: IncomeRow[], rules: RuleRow[], destinations: 
     });
     return {grossId:g.id,payerId:payer.id,shares,unallocated:sum ? 0 : saving(g)};
   });
+  // Apply out-of-pocket payments after all percentage and payroll calculations.
+  const ordered = [...entries].sort((a,b)=>a.income_date.localeCompare(b.income_date) || a.id-b.id);
+  const payments = [...direct].sort((a,b)=>a.payment_date.localeCompare(b.payment_date) || a.id-b.id).map(row=>{
+    const candidates = ordered.filter(e=>e.person_id===row.person_id && e.year===row.year);
+    const start = candidates.findIndex(e=>row.income_id == null
+      ? e.income_date >= row.payment_date : e.id===row.income_id);
+    let remaining = row.amount_cents;
+    for (const entry of start<0 ? [] : candidates.slice(start)) {
+      const available = entry.allocations[row.destination_id];
+      const cents = Math.min(remaining, Math.round(available*100));
+      if (!(cents>0)) continue;
+      entry.directPayments.push({id:row.id,cents});
+      entry.allocations[row.destination_id] = (Math.round(available*100)-cents)/100;
+      entry.contribution = Object.values(entry.allocations).reduce((a,b)=>a+b,0);
+      remaining -= cents;
+      if (!remaining) break;
+    }
+    return {...row,remaining};
+  });
   const total = all.reduce((sum,e)=>sum+e.contribution,0);
   return {
-    entries, adjustments, gross, personal,
+    entries, adjustments, gross, personal, direct:payments,
     summary: {
       total,
       destinations: destinations.map(d => ({...d, total:all.reduce((sum,e)=>sum+e.allocations[d.id],0)})),

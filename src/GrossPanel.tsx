@@ -49,7 +49,7 @@ export function GrossPanel({data,today,request,reload}:Props) {
   const ready = validPeriod && valid(form.amount) && row.amount_cents > 0 && valid(rate) && row.saving_bps <= 10000 &&
     !!row.destination_id && !!row.person_id;
   const preview = open && ready ? calculate(data.entries,data.rules,destinations,people,
-    [...gross.filter(g => g.id !== row.id),row]) : null;
+    [...gross.filter(g => g.id !== row.id),row],[],data.direct) : null;
   const candidates = data.entries.filter(i=>i.person_id===row.person_id &&
     i.income_date.slice(0,7)===row.payroll_date.slice(0,7));
   const matches = preview?.entries.filter(e=>e.grossIds.includes(row.id)) ?? [];

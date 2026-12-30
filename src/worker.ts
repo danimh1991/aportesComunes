@@ -4,7 +4,7 @@ interface Env {
   APP_PIN?: string;
 }
 
-import { calculate, type Person, type Destination, type RuleRow, type IncomeRow, type Gross } from "./calculation";
+import { calculate, type Person, type Destination, type RuleRow, type IncomeRow, type Gross, type Direct } from "./calculation";
 import { balanceApi, prune } from "./balanceStore";
 
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -51,7 +51,7 @@ function validDate(value: unknown, label: string) {
 }
 
 async function bootstrap(env: Env, year: number) {
-  const [yearsResult, peopleResult, destinationResult, ruleResult, incomeResult, grossResult] = await env.DB.batch([
+  const [yearsResult, peopleResult, destinationResult, ruleResult, incomeResult, grossResult, directResult] = await env.DB.batch([
     env.DB.prepare("SELECT year FROM years ORDER BY year DESC"),
     env.DB.prepare("SELECT id, name FROM people ORDER BY id"),
     env.DB.prepare("SELECT id, name, color, sort_order FROM destinations ORDER BY sort_order, id"),
@@ -62,13 +62,14 @@ async function bootstrap(env: Env, year: number) {
     env.DB.prepare(`SELECT * FROM gross_contributions
       WHERE payroll_date <= ? AND COALESCE(date_to, payroll_date) >= ?
       ORDER BY payroll_date DESC, id DESC`).bind(year+"-12-31",year+"-01-01"),
+    env.DB.prepare("SELECT * FROM direct_contributions WHERE year=?").bind(year),
   ]);
   const years = (yearsResult.results as { year: number }[]).map((item) => item.year);
   const people = peopleResult.results as Person[];
   const destinations = destinationResult.results as Destination[];
   const rules = ruleResult.results as RuleRow[];
   const incomes = incomeResult.results as IncomeRow[];
-  return { year, years, people, destinations, rules, ...calculate(incomes, rules, destinations, people, grossResult.results as Gross[]) };
+  return { year, years, people, destinations, rules, ...calculate(incomes, rules, destinations, people, grossResult.results as Gross[], [], directResult.results as Direct[]) };
 }
 
 async function handleApi(request: Request, env: Env, path: string) {
@@ -98,6 +99,36 @@ async function handleApi(request: Request, env: Env, path: string) {
     if (!/^#[0-9a-f]{6}$/i.test(color)) return fail("El color no es válido.");
     const result = await env.DB.prepare("INSERT INTO destinations (name, color, sort_order) VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM destinations))").bind(name, color).run();
     return json({ id: result.meta.last_row_id }, 201);
+  }
+
+  const directMatch = path.match(/^\/api\/direct\/(\d+)$/);
+  if (directMatch && request.method === "DELETE") {
+    const result = await env.DB.prepare("DELETE FROM direct_contributions WHERE id=?").bind(Number(directMatch[1])).run();
+    return result.meta.changes ? json({ok:true}) : fail("No se encontró el aporte.",404);
+  }
+  if ((path === "/api/direct" && request.method === "POST") || (directMatch && request.method === "PUT")) {
+    const body = await parseBody(request) as Partial<Direct>;
+    const {year, payment_date:date, person_id:person, destination_id:destination, amount_cents:amount, income_id:income=null} = body;
+    const concept = typeof body.concept === "string" ? body.concept.trim() : "";
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+        new Date(date).toISOString().slice(0,10)!==date || Number(date.slice(0,4))!==year ||
+        !concept || concept.length>120 || typeof amount!=="number" || !Number.isSafeInteger(amount) ||
+        amount<=0 || amount>900000000000 || !Number.isInteger(person) || !Number.isInteger(destination))
+      return fail("Revisa los datos del aporte directo.");
+    if (!await env.DB.prepare("SELECT 1 FROM people, destinations, years WHERE people.id=? AND destinations.id=? AND years.year=?")
+      .bind(person,destination,year).first()) return fail("Revisa la persona, el destino y el año.");
+    if (income!==null && (!Number.isInteger(income) || !await env.DB.prepare(
+      "SELECT 1 FROM incomes WHERE id=? AND person_id=? AND year=?").bind(income,person,year).first()))
+      return fail("Elige un ingreso de esa persona y año.");
+    const fields = [year,date,concept,person,destination,amount,income];
+    if (directMatch) {
+      const result = await env.DB.prepare(`UPDATE direct_contributions SET year=?,payment_date=?,concept=?,
+        person_id=?,destination_id=?,amount_cents=?,income_id=? WHERE id=?`).bind(...fields,Number(directMatch[1])).run();
+      return result.meta.changes ? json({ok:true}) : fail("No se encontró el aporte.",404);
+    }
+    const result = await env.DB.prepare(`INSERT INTO direct_contributions
+      (year,payment_date,concept,person_id,destination_id,amount_cents,income_id) VALUES (?,?,?,?,?,?,?)`).bind(...fields).run();
+    return json({id:result.meta.last_row_id},201);
   }
 
   const grossMatch = path.match(/^\/api\/gross\/(\d+)$/);

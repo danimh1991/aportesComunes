@@ -15,6 +15,7 @@ declare global {
 }
 
 import { GrossPanel, type Bootstrap } from "./GrossPanel";
+import { DirectPanel } from "./DirectPanel";
 type Entry = Bootstrap["entries"][number];
 type Rule = Bootstrap["rules"][number];
 type IncomeForm = {
@@ -297,7 +298,7 @@ export function App() {
       amount_cents:Math.round(numericAmount*100), apply_gross:Number(applyGross),
     };
     return calculate([income,...data.entries.filter(e=>e.id!==editingId)],data.rules,
-      data.destinations,data.people,data.gross).entries[0];
+      data.destinations,data.people,data.gross,[],data.direct).entries[0];
   },[data,form,editingId,numericAmount,applyGross]);
   const allocations = draft && data ? data.destinations.map(d=>({
     ...d, rateBps:draft.rates[d.id],value:draft.allocations[d.id],
@@ -805,6 +806,7 @@ export function App() {
           data && (
             <>
               <GrossPanel data={data} key={data.year} today={today()} request={api} reload={() => load(data.year)} />
+              <DirectPanel data={data} key={"direct-"+data.year} today={today()} request={api} reload={() => load(data.year)} />
 
               {topNavigation?.view==="balance" && topNavigation.year===data.year &&
                 <Balance key={data.year} data={data} request={api} close={()=>closeNavigation("balance")} />}
@@ -858,6 +860,9 @@ export function App() {
                     {draft && draft.grossIds.length>0 && <p className="gross-note">
                       {data.gross.filter(g=>draft.grossIds.includes(g.id)).map(g=>g.concept).join(" · ")} · Neto de referencia {euro.format(draft.reference)}
                     </p>}
+                    {draft?.directPayments.map(p=><p className="gross-note" key={p.id}>
+                      Aporte directo · {data.direct.find(d=>d.id===p.id)?.concept} · −{euro.format(p.cents/100)}
+                    </p>)}
                     <div className="distribution">
                       <div className="distribution-heading">
                         <span>Reparto calculado</span>
@@ -991,7 +996,7 @@ export function App() {
                           >
                             <td className="movement-date-column">{day.format(new Date(`${entry.income_date}T12:00:00`))}</td>
                             <td className="movement-summary-column">
-                              <span className="movement-concept">{entry.concept}{entry.grossIds.length ? " · Bruto" : entry.discounts.length ? " · Ahorro personal" : ""}</span>
+                              <span className="movement-concept">{entry.concept}{entry.grossIds.length ? " · Bruto" : entry.discounts.length ? " · Ahorro personal" : ""}{entry.directPayments.length ? " · Aporte directo" : ""}</span>
                               <span className="movement-mobile-meta">
                                 {day.format(new Date(`${entry.income_date}T12:00:00`))} · {entry.person_name}
                               </span>
@@ -1085,6 +1090,11 @@ export function App() {
               {selectedMovement.discounts.map((discount,index)=>
                 <div key={discount.grossId+"-"+index}><span>Tu ahorro · {data?.gross.find(g=>g.id===discount.grossId)?.concept}</span>
                   <strong>− {euro.format(discount.cents/100)}</strong></div>)}
+              {selectedMovement.directPayments.map(p=>{
+                const payment = data?.direct.find(d=>d.id===p.id);
+                return <div key={"direct-"+p.id}><span>{payment?.concept} · Aporte directo a {data?.destinations.find(d=>d.id===payment?.destination_id)?.name}</span>
+                  <strong>− {euro.format(p.cents/100)}</strong></div>;
+              })}
               <p className="eyebrow">Transferencias por destino</p>
               {activeDestinations.map((destination) => (
                 <div key={destination.id}>

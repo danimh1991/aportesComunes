@@ -51,6 +51,29 @@ test("Si hay dos ingresos en el mismo mes, se puede elegir la nómina",()=>{
   assert.equal(linked.adjustments.length,0);
   assert.deepEqual(linked.entries.map(e=>e.reference),[1000,1350]);
 });
+const parking = {id:1,year:2026,payment_date:"2026-02-01",person_id:1,destination_id:1,
+  concept:"Parking",amount_cents:2500,income_id:null};
+test("El parking reduce solo la transferencia del pagador a Común después del bruto",()=>{
+  const rows = [265000,200000].map((amount_cents,i)=>({id:i+1,year:2026,person_id:i+1,
+    income_date:"2026-02-01",amount_cents}));
+  const before = calculate(rows,rules,destinations,people,[gross]);
+  const after = calculate(before.entries,rules,destinations,people,[gross],[],[parking]);
+  assert.deepEqual(after.entries[1],before.entries[1]);
+  assert.deepEqual(after.entries[0].allocations,{1:225,2:300});
+  assert.equal(after.entries[0].reference,3000);
+  assert.equal(after.summary.total,before.summary.total-25);
+  assert.equal(after.direct[0].remaining,0);
+});
+test("El saldo directo pendiente se descuenta una sola vez en orden de fecha",()=>{
+  const rows = [3,2,1].map(id=>({id,year:2026,person_id:1,income_date:"2026-0"+id+"-01",amount_cents:10000}));
+  const apply = (entries,d)=>calculate(entries,rules,destinations,people,[],[],[d]);
+  const first = apply(rows.slice(1),parking);
+  assert.equal(first.direct[0].remaining,500);
+  const next = apply([rows[0],...first.entries],first.direct[0]);
+  assert.deepEqual(next.entries.map(e=>e.allocations[1]),[15,0,20]);
+  assert.equal(next.direct[0].remaining,0);
+  assert.deepEqual(apply(rows,{...parking,income_id:1}).entries.map(e=>e.allocations[1]),[20,15,0]);
+});
 test("Migraciones y API sobre SQLite en memoria",async()=>{
   const db = new DatabaseSync(":memory:");
   for (const file of readdirSync("migrations").sort()) db.exec(readFileSync("migrations/"+file,"utf8"));
@@ -78,6 +101,16 @@ test("Migraciones y API sobre SQLite en memoria",async()=>{
     return json;
   }
   const original=await api("bootstrap?year=2026");
+  const direct = await api("direct","POST",parking,201);
+  const path = "direct/"+direct.id;
+  await api(path,"PUT",{...parking,amount_cents:-1},400);
+  await api(path,"PUT",{...parking,payment_date:"2026-02-30"},400);
+  await api(path,"PUT",{...parking,income_id:999999},400);
+  await api(path,"PUT",{...parking,amount_cents:1234});
+  assert.equal((await api("bootstrap?year=2026")).direct[0].amount_cents,1234);
+  assert.equal((await api("bootstrap?year=2025")).direct.length,0);
+  await api(path,"DELETE");
+  assert.deepEqual(await api("bootstrap?year=2026"),original);
   const first=await api("balance");
   const row={category:"Viajes",sub:"Vuelos",date:"2001-02-01",concept:"Vuelo antiguo",cents:1000};
   const pending={...row,concept:"Sin datos",category:"Otros",sub:"Sin clasificar"};
